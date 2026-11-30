@@ -25,7 +25,11 @@ async function open(options = {}) {
   const errors = [];
   const calls = [];
   const sessions = new Map();
+  const managedProfiles = new Map();
   page.on("pageerror", (error) => errors.push(error.message));
+  if (!options.managed) {
+    await page.addInitScript(() => localStorage.setItem("huassh:connection-source:v1", "local"));
+  }
   if (options.legacyAgentUrl) {
     await page.addInitScript((value) => localStorage.setItem("huassh:agent-url:v1", value), options.legacyAgentUrl);
   }
@@ -36,9 +40,31 @@ async function open(options = {}) {
     const endpoint = new URL(request.url());
     const path = endpoint.pathname.split("/").at(-1);
     const body = request.postDataJSON();
-    calls.push({ path, body, origin: endpoint.origin });
+    const connectionId = endpoint.searchParams.get("connectionId");
+    calls.push({ path, body, origin: endpoint.origin, method: request.method(), connectionId });
     let data;
-    if (path === "query_ai_agent_config_list") data = [
+    if (path === "connection_list") data = [...managedProfiles.values()];
+    else if (path === "get_connection") data = managedProfiles.get(connectionId);
+    else if (path === "create_connection" || path === "update_connection") {
+      if (body.connectionName === "后端拒绝") {
+        return route.fulfill({ status: 200, headers, json: { code: "0002", info: "服务端拒绝测试请求。" } });
+      }
+      const { connectionName, host, port, username, authType, connectTimeout, keepaliveInterval,
+        startupCommand, compression, strictHostKeyCheck } = body;
+      const id = body.connectionId || `managed-${managedProfiles.size + 1}`;
+      data = { connectionId: id, connectionName, host, port, username, authType,
+        status: managedProfiles.get(id)?.status ?? 0, connectTimeout, keepaliveInterval,
+        startupCommand, compression, strictHostKeyCheck };
+      managedProfiles.set(id, data);
+    }
+    else if (path === "connect" || path === "disconnect") {
+      if (options.failConnect && path === "connect") {
+        return route.fulfill({ status: 200, headers, json: { code: "0001", info: "服务端无法完成 SSH 认证。" } });
+      }
+      managedProfiles.get(connectionId).status = path === "connect" ? 1 : 0;
+    }
+    else if (path === "delete_connection") managedProfiles.delete(connectionId);
+    else if (path === "query_ai_agent_config_list") data = [
       { agentId: "diagram-fixture", agentName: "流程图助手" },
       { agentId: "chat-fixture", agentName: "通用聊天助手", privateConfig: "ignored" },
     ];
@@ -96,7 +122,7 @@ test("旧默认地址迁移到 HuaSSH 后端，手动配置的其他地址保持
     const app = await open({ legacyAgentUrl });
     try {
       await app.page.getByText("服务可用", { exact: true }).waitFor();
-      assert.equal(app.calls[0].origin, expected);
+      assert.equal(app.calls.find((call) => call.path === "query_ai_agent_config_list").origin, expected);
     } finally { await app.close(); }
   }
 });
@@ -130,6 +156,83 @@ test("服务器配置支持增改查删，保存后重载，浏览器不会发�
     await app.page.getByRole("button", { name: "删除 更新后的服务器" }).click();
     await app.page.getByRole("dialog").getByRole("button", { name: "删除", exact: true }).click();
     await app.page.getByText("暂无 SSH 连接").waitFor();
+  } finally { await app.close(); }
+});
+
+async function fillManaged(page, name) {
+  await page.locator(".servers-pane").getByRole("button", { name: "添加服务器", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("名称").fill(name);
+  await dialog.getByLabel("主机", { exact: true }).fill("host.example");
+  await dialog.getByLabel("用户名").fill("tester");
+  await dialog.getByRole("button", { name: "认证", exact: true }).click();
+  await dialog.getByLabel("SSH 密码").fill("synthetic-password");
+  await dialog.getByRole("button", { name: "高级选项", exact: true }).click();
+  await dialog.getByLabel("连接超时（秒）").fill("25");
+  return dialog;
+}
+
+test("服务端连接走 HTTP：写入、重载、查询详情、留空凭据、连接、断开和删除", async () => {
+  const app = await open({ managed: true });
+  const { page, calls } = app;
+  try {
+    const form = await fillManaged(page, "服务端测试");
+    await form.getByRole("button", { name: "保存" }).click();
+    await form.waitFor({ state: "hidden" });
+    await page.reload();
+    const row = page.locator(".profile-row");
+    await row.getByText("服务端测试", { exact: true }).waitFor();
+    const write = calls.find((call) => call.path === "create_connection");
+    assert.equal(write.origin, new URL(url).origin);
+    assert.equal(write.body.password, "synthetic-password");
+    assert.equal(write.body.connectTimeout, 25);
+    assert.equal(write.body.strictHostKeyCheck, true);
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("synthetic-password")), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem("huassh:profiles:v1")), null);
+
+    await row.getByRole("button", { name: "编辑 服务端测试" }).click();
+    const edit = page.getByRole("dialog");
+    await edit.getByRole("button", { name: "高级选项" }).click();
+    assert.equal(await edit.getByLabel("连接超时（秒）").inputValue(), "25");
+    await edit.getByRole("button", { name: "认证", exact: true }).click();
+    assert.equal(await edit.getByLabel("SSH 密码").inputValue(), "");
+    await edit.getByRole("button", { name: "保存" }).click();
+    await edit.waitFor({ state: "hidden" });
+    assert.equal("password" in calls.find((call) => call.path === "update_connection").body, false);
+
+    await row.getByRole("button", { name: "连接服务端 服务端测试" }).click();
+    await row.getByText("已连接", { exact: true }).waitFor();
+    assert.equal(calls.find((call) => call.path === "connect").connectionId, "managed-1");
+    assert.equal(await page.getByRole("button", { name: "连接", exact: true }).isDisabled(), true);
+    await row.getByRole("button", { name: "断开服务端 服务端测试" }).click();
+    await row.getByText("未连接", { exact: true }).waitFor();
+    await row.getByRole("button", { name: "删除 服务端测试" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "删除", exact: true }).click();
+    await page.getByText("暂无 SSH 连接").waitFor();
+    assert.equal(calls.find((call) => call.path === "delete_connection").method, "POST");
+  } finally { await app.close(); }
+});
+
+test("服务端业务报错保留弹窗，连接失败不标记成功，设置能探测 HTTP 服务", async () => {
+  const app = await open({ managed: true, failConnect: true, viewport: { width: 390, height: 844 } });
+  const { page } = app;
+  try {
+    await page.getByRole("button", { name: "SSH 服务器", exact: true }).click();
+    const form = await fillManaged(page, "后端拒绝");
+    await form.getByRole("button", { name: "保存" }).click();
+    await form.getByRole("alert").getByText("服务端拒绝测试请求。").waitFor();
+    await form.getByRole("button", { name: "基本信息" }).click();
+    await form.getByLabel("名称").fill("可保存的连接");
+    await form.getByRole("button", { name: "保存" }).click();
+    await form.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "连接服务端 可保存的连接" }).click();
+    await page.locator(".servers-pane").getByRole("alert").getByText("服务端无法完成 SSH 认证。").waitFor();
+    assert.equal(await page.locator(".profile-row").getByText("已连接", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "服务设置", exact: true }).first().click();
+    const settings = page.getByRole("dialog");
+    await settings.getByRole("button", { name: "测试连接" }).click();
+    await settings.getByText("SSH 服务可用").waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally { await app.close(); }
 });
 

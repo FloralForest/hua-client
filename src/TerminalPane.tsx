@@ -152,7 +152,7 @@ export function TerminalPane({ hidden, profile, theme, onAdd, onConnection }: Pr
   return (
     <section id="terminal-panel" class="terminal-pane" aria-label="SSH 终端" hidden={hidden}>
       <header class="terminal-tabs">
-        <span class="selected-tab"><SquareTerminal size={16} /> <span>终端</span></span>
+        <span class="selected-tab"><SquareTerminal size={16} /> <span>本机终端</span></span>
         <span class="terminal-tab-label">{target?.name ?? "本地工作区"}</span>
         <div class="heading-tools">
           <button class="icon-button" title="清屏" aria-label="清屏" disabled={!lastProfile} onClick={() => terminal.current?.clear()}><Trash2 size={16} /></button>

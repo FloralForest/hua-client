@@ -128,6 +128,18 @@ h1, h2, p { margin: 0; }
 .profile-text small { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; }
 .profile-tools { display: flex; flex: none; }
 .profile-tools .icon-button { width: 25px; }
+.connection-source, .dialog-tabs { display: flex; gap: 4px; padding: 8px 10px; }
+.connection-source button, .dialog-tabs button { flex: 1; min-width: 0; min-height: 28px; justify-content: center; }
+.connection-source button[aria-pressed="true"], .dialog-tabs button[aria-pressed="true"] {
+  background: var(--blue-soft); border-color: var(--blue-line); color: var(--blue);
+}
+.profile-text .profile-status { display: flex; gap: 5px; align-items: center; font-family: inherit; }
+.status-dot.ssh-status-1 { background: var(--accent); }
+.status-dot.ssh-status-2 { background: var(--blue); }
+.status-dot.ssh-status-3 { background: var(--danger); }
+.connection-error, .connection-feedback { margin: 0 10px 8px; line-height: 1.5; overflow-wrap: anywhere; }
+.connection-feedback { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.connection-error { padding: 7px; border: 1px solid var(--danger-line); border-radius: 5px; color: var(--danger); }
 .files-target, .files-path, .files-feedback { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 11px; color: var(--muted); }
 .files-target { border-bottom: 1px solid var(--line); }
 .files-path { padding: 4px 9px; border-bottom: 1px solid var(--line); }
@@ -242,6 +254,20 @@ h1, h2, p { margin: 0; }
 .dialog-fields { display: grid; gap: 12px; padding: 15px 17px 4px; }
 .dialog-fields label { display: grid; gap: 6px; color: var(--muted); min-width: 0; }
 .dialog-fields input { width: 100%; height: 35px; padding: 0 8px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--terminal); }
+.managed-dialog { width: min(470px, calc(100% - 30px)); max-height: calc(100% - 24px); overflow: auto; }
+.dialog-tabs { padding: 12px 17px 0; }
+.dialog-fields select, .dialog-fields textarea {
+  width: 100%; min-height: 35px; padding: 7px 8px; color: inherit;
+  border: 1px solid var(--control-line); border-radius: 5px; background: var(--terminal);
+}
+.dialog-fields textarea { resize: vertical; }
+.dialog-fields .dialog-check { display: flex; align-items: center; }
+.dialog-fields .dialog-check input { width: 15px; height: 15px; accent-color: var(--blue); }
+.ssh-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.service-probe { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.service-probe .compact-button { flex: none; }
+.service-probe [data-result="true"] { color: var(--accent); }
+.service-probe [data-result="false"] { color: var(--danger); }
 .host-fields { display: grid; grid-template-columns: minmax(0, 1fr) 87px; gap: 9px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; padding: 14px 17px 17px; }
 .delete-prompt, .form-error { padding: 14px 17px 0; line-height: 1.55; overflow-wrap: anywhere; }

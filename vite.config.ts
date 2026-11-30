@@ -16,6 +16,8 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
+    // SSH 管理接口默认走本机 HuaSSH 服务，不影响已有的智能体服务配置。
+    proxy: { "/api/v1/ssh": "http://127.0.0.1:8092" },
     host: host || false,
     hmr: host
       ? {

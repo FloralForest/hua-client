@@ -2,8 +2,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Cable, LayoutPanelLeft, MessageSquare, Monitor, Moon, PanelLeft, Plus, Settings, SquareTerminal, Sun, X } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatPane } from "./ChatPane";
+import { getConnectionList, type ManagedProfile } from "./api/sshConnection";
+import { errorMessage, useConnectionStore } from "./connectionStore";
 import { LeftSidebar, sidebarViews, type SidebarView } from "./LeftSidebar";
 import { PanelDivider } from "./PanelDivider";
+import { SSHConnectionModal } from "./SSHConnectionModal";
 import { TerminalPane, type TerminalConnection } from "./TerminalPane";
 import { useThemeStore } from "./themeStore";
 import { agentUrlKey, normalizeAgentUrl, readAgentUrl, readProfiles, saveProfiles, validProfile, type SshProfile } from "./workspace";
@@ -17,10 +20,15 @@ const minLeft = 185;
 const minRight = 248;
 const minTerminal = 300;
 const clamp = (width: number, min: number, max: number) => Math.max(min, Math.min(width, max));
-type Dialog = { kind: "edit"; profile?: SshProfile } | { kind: "delete"; profile: SshProfile } | { kind: "settings" };
+type Dialog = { kind: "edit"; profile?: SshProfile } | { kind: "managed"; profile?: ManagedProfile }
+  | { kind: "delete"; profile: SshProfile; managed: boolean } | { kind: "settings" };
+const sourceKey = "huassh:connection-source:v1";
 
 export default function App() {
-  const [profiles, setProfiles] = useState(readProfiles);
+  const [localProfiles, setLocalProfiles] = useState(readProfiles);
+  const [source, setSource] = useState<"server" | "local">(() => {
+    try { return localStorage.getItem(sourceKey) === "local" ? "local" : "server"; } catch { return "server"; }
+  });
   const [selectedId, setSelectedId] = useState("");
   const [sidebarView, setSidebarView] = useState<SidebarView>("servers");
   const [panels, setPanels] = useState({ activity: true, sidebar: true, terminal: true, chat: true });
@@ -31,9 +39,14 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [formError, setFormError] = useState("");
   const [agentUrl, setAgentUrl] = useState(readAgentUrl);
+  const server = useConnectionStore(agentUrl, source === "server");
+  const [saving, setSaving] = useState(false);
+  const [probe, setProbe] = useState<{ pending: boolean; success?: boolean; text: string }>();
+  const probeRequest = useRef<AbortController>();
   const [connection, setConnection] = useState<TerminalConnection>({ status: "idle" });
   const theme = useThemeStore();
   const modal = useRef<HTMLDialogElement>(null);
+  const profiles = source === "server" ? server.profiles : localProfiles;
   const selected = profiles.find((item) => item.id === selectedId) ?? profiles[0];
 
   useEffect(() => {
@@ -79,17 +92,30 @@ export default function App() {
 
   function open(next: Dialog) {
     setFormError("");
+    setProbe(undefined);
     setDialog(next);
   }
 
+  function changeSource(next: "server" | "local") {
+    setSource(next);
+    setSelectedId("");
+    try { localStorage.setItem(sourceKey, next); } catch { /* 当前会话仍可切换。 */ }
+  }
+
+  function addConnection() {
+    if (source === "server" && (server.pending || server.loading)) return;
+    open({ kind: source === "server" ? "managed" : "edit" });
+  }
+
   useEffect(() => {
-    if (dialog && modal.current && !modal.current.open) modal.current.showModal();
+    if (dialog && dialog.kind !== "managed" && modal.current && !modal.current.open) modal.current.showModal();
+    return () => probeRequest.current?.abort();
   }, [dialog]);
 
   function updateProfiles(items: SshProfile[]) {
     try {
       saveProfiles(items);
-      setProfiles(items);
+      setLocalProfiles(items);
       return true;
     } catch {
       setFormError("无法保存到本地存储。");
@@ -97,9 +123,9 @@ export default function App() {
     }
   }
 
-  function handleForm(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+  async function handleForm(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
-    if (!dialog) return;
+    if (!dialog || dialog.kind === "managed" || saving) return;
     const fields = new FormData(event.currentTarget);
     if (dialog.kind === "edit") {
       const read = (field: string) => String(fields.get(field) ?? "").trim();
@@ -112,13 +138,20 @@ export default function App() {
         return;
       }
       const items = dialog.profile
-        ? profiles.map((item) => item.id === profile.id ? profile : item)
-        : [...profiles, profile];
+        ? localProfiles.map((item) => item.id === profile.id ? profile : item)
+        : [...localProfiles, profile];
       if (!updateProfiles(items)) return;
       setSelectedId(profile.id);
     } else if (dialog.kind === "delete") {
-      if (!updateProfiles(profiles.filter((item) => item.id !== dialog.profile.id))) return;
+      if (dialog.managed) {
+        setSaving(true);
+        setFormError("");
+        try { await server.remove(dialog.profile.id); }
+        catch (cause) { setFormError(errorMessage(cause)); return; }
+        finally { setSaving(false); }
+      } else if (!updateProfiles(localProfiles.filter((item) => item.id !== dialog.profile.id))) return;
     } else {
+      if (server.pending) return;
       try {
         const next = normalizeAgentUrl(String(fields.get("serviceUrl") ?? ""));
         localStorage.setItem(agentUrlKey, next);
@@ -129,6 +162,21 @@ export default function App() {
       }
     }
     setDialog(null);
+  }
+
+  async function testService(input: HTMLFormElement | null) {
+    if (!input) return;
+    probeRequest.current?.abort();
+    const controller = new AbortController();
+    probeRequest.current = controller;
+    setProbe({ pending: true, text: "正在检查 SSH 服务…" });
+    try {
+      const host = normalizeAgentUrl(String(new FormData(input).get("serviceUrl") ?? ""));
+      await getConnectionList(host, controller.signal, 8_000);
+      if (!controller.signal.aborted) setProbe({ pending: false, success: true, text: "SSH 服务可用" });
+    } catch (cause) {
+      if (!controller.signal.aborted) setProbe({ pending: false, success: false, text: errorMessage(cause) });
+    }
   }
 
   const mode = isTauri() ? "桌面客户端" : "网页预览";
@@ -150,7 +198,7 @@ export default function App() {
           <strong>HuaSSH</strong>
         </div>
         <button class="compact-button title-add" title="添加 SSH 连接" aria-label="添加 SSH 连接"
-          onClick={() => open({ kind: "edit" })}><Plus size={16} /><span>添加连接</span></button>
+          onClick={addConnection} disabled={source === "server" && (!!server.pending || server.loading)}><Plus size={16} /><span>添加连接</span></button>
         <div class="title-connection" title={target ? `${status} · ${target}` : status}>
           <span class={`status-dot ${connection.status === "running" ? "online" : ""}`} />
           <span class="connection-label">{currentTarget ? <><strong>{currentTarget.name}</strong><code>{target}</code></> : "未选择连接"}</span>
@@ -185,16 +233,19 @@ export default function App() {
       </nav>
 
       <LeftSidebar hidden={!left} showViewButtons={!panels.activity} view={sidebarView} profiles={profiles} selected={selected}
+        source={source} onSource={changeSource} managed={source === "server" ? server : undefined}
         onView={openSidebar} onSelect={(profile) => {
           setSelectedId(profile.id);
           if (narrow) { setFocus("terminal"); setPanels((state) => ({ ...state, terminal: true })); }
-        }} onAdd={() => open({ kind: "edit" })} onEdit={(profile) => open({ kind: "edit", profile })}
-        onDelete={(profile) => open({ kind: "delete", profile })} />
+        }} onAdd={addConnection} onEdit={(profile) => source === "server"
+          ? open({ kind: "managed", profile: server.profiles.find((item) => item.id === profile.id) })
+          : open({ kind: "edit", profile })}
+        onDelete={(profile) => open({ kind: "delete", profile, managed: source === "server" })} />
       {leftDivider && <div class="divider-left"><PanelDivider label={terminal ? "调整左侧栏宽度" : "调整两侧栏宽度"}
         controls="left-sidebar" direction={1} value={leftPx} min={minLeft}
         max={Math.min(440, sideBudget - (right ? (terminal ? rightPx : minRight) : 0))}
         onResize={setLeftWidth} /></div>}
-      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} onAdd={() => open({ kind: "edit" })} />
+      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} onAdd={addConnection} />
       {rightDivider && <div class="divider-right"><PanelDivider label="调整 AI 助手宽度" controls="right-sidebar" direction={-1}
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}
@@ -206,12 +257,20 @@ export default function App() {
         <span class="footer-protocol"><Monitor size={13} /> {mode} <span aria-hidden="true">·</span> UTF-8</span>
       </footer>
 
-      {dialog && (
-        <dialog ref={modal} class="workspace-dialog" aria-labelledby="dialog-title" onClose={() => setDialog(null)}>
+      {dialog?.kind === "managed" && <SSHConnectionModal base={agentUrl} profile={dialog.profile} onClose={() => setDialog(null)}
+        onSave={async (payload) => {
+          const saved = await server.save(payload);
+          setSelectedId(saved.id);
+          setDialog(null);
+        }} />}
+
+      {dialog && dialog.kind !== "managed" && (
+        <dialog ref={modal} class="workspace-dialog" aria-labelledby="dialog-title" onClose={() => setDialog(null)}
+          onCancel={(event) => { if (saving) event.preventDefault(); }}>
           <form onSubmit={handleForm}>
             <div class="dialog-heading">
-              <h2 id="dialog-title">{dialog.kind === "settings" ? "智能体服务" : dialog.kind === "delete" ? "删除服务器" : dialog.profile ? "编辑服务器" : "添加服务器"}</h2>
-              <button type="button" class="icon-button" title="关闭" aria-label="关闭" onClick={() => setDialog(null)}><X size={19} /></button>
+              <h2 id="dialog-title">{dialog.kind === "settings" ? "服务设置" : dialog.kind === "delete" ? "删除服务器" : dialog.profile ? "编辑服务器" : "添加服务器"}</h2>
+              <button type="button" class="icon-button" title="关闭" aria-label="关闭" disabled={saving} onClick={() => setDialog(null)}><X size={19} /></button>
             </div>
             {dialog.kind === "edit" && (
               <div class="dialog-fields">
@@ -224,13 +283,19 @@ export default function App() {
               </div>
             )}
             {dialog.kind === "settings" && <div class="dialog-fields">
-              <label>服务地址<input autoFocus name="serviceUrl" type="url" required maxLength={512} defaultValue={agentUrl} /></label>
+              <label>服务地址<input autoFocus name="serviceUrl" type="url" required maxLength={512} defaultValue={agentUrl}
+                onInput={() => { probeRequest.current?.abort(); setProbe(undefined); }} /></label>
+              <div class="service-probe">
+                <button type="button" class="compact-button" disabled={probe?.pending} onClick={(event) => void testService(event.currentTarget.form)}>测试连接</button>
+                {probe && <span role={probe.success === false ? "alert" : "status"} data-result={probe.success}>{probe.text}</span>}
+              </div>
             </div>}
-            {dialog.kind === "delete" && <p class="delete-prompt">删除「{dialog.profile.name}」的本地连接配置？</p>}
+            {dialog.kind === "delete" && <p class="delete-prompt">删除「{dialog.profile.name}」的{dialog.managed ? "服务端" : "本机"}连接配置？</p>}
             {formError && <p class="form-error" role="alert">{formError}</p>}
             <div class="dialog-actions">
-              <button type="button" class="compact-button" onClick={() => setDialog(null)}>取消</button>
-              <button type="submit" class={dialog.kind === "delete" ? "danger-button" : "primary-button"}>{dialog.kind === "delete" ? "删除" : "保存"}</button>
+              <button type="button" class="compact-button" disabled={saving} onClick={() => setDialog(null)}>取消</button>
+              <button type="submit" disabled={saving || (dialog.kind === "settings" && !!server.pending)}
+                class={dialog.kind === "delete" ? "danger-button" : "primary-button"}>{saving ? "处理中…" : dialog.kind === "delete" ? "删除" : "保存"}</button>
             </div>
           </form>
         </dialog>
