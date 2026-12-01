@@ -17,7 +17,10 @@ export function useConnectionStore(base: string, enabled: boolean) {
   currentBase.current = base;
   const listing = useRef<AbortController>();
 
-  function refresh() { setRefreshId((id) => id + 1); }
+  function refresh() {
+    // 旧终端退出时，不能刷新用户已切换的新服务，也不能覆盖进行中的写入。
+    if (currentBase.current === base && !active.current) setRefreshId((id) => id + 1);
+  }
 
   useEffect(() => {
     // 本机目录和 SFTP 不需要访问服务端接口。
@@ -59,6 +62,12 @@ export function useConnectionStore(base: string, enabled: boolean) {
     }
   }
 
+  async function changeConnection(profile: ManagedProfile, connected: boolean) {
+    await run(profile.id, () => setConnected(base, profile.id, connected),
+      (profiles) => profiles.map((item) => item.id === profile.id
+        ? { ...item, status: connected ? ConnectionStatus.CONNECTED : ConnectionStatus.DISCONNECTED } : item));
+  }
+
   return {
     profiles: state.base === base ? state.profiles : [],
     loading: state.base !== base || state.loading,
@@ -68,12 +77,14 @@ export function useConnectionStore(base: string, enabled: boolean) {
       (profiles, value) => profiles.some((profile) => profile.id === value.id)
         ? profiles.map((profile) => profile.id === value.id ? value : profile) : [value, ...profiles]),
     remove: (id: string) => run(id, () => deleteConnection(base, id), (profiles) => profiles.filter((profile) => profile.id !== id)),
+    async ensureConnected(profile: ManagedProfile) {
+      if (active.current || profile.status === ConnectionStatus.CONNECTING) throw new Error("正在处理另一项 SSH 操作。");
+      if (profile.status !== ConnectionStatus.CONNECTED) await changeConnection(profile, true);
+    },
     async toggle(profile: ManagedProfile) {
       const connected = profile.status !== ConnectionStatus.CONNECTED;
       try {
-        await run(profile.id, () => setConnected(base, profile.id, connected),
-          (profiles) => profiles.map((item) => item.id === profile.id
-            ? { ...item, status: connected ? ConnectionStatus.CONNECTED : ConnectionStatus.DISCONNECTED } : item));
+        await changeConnection(profile, connected);
       } catch (cause) {
         if (currentBase.current === base) {
           const message = errorMessage(cause);

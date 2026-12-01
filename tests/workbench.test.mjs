@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 
@@ -26,6 +27,14 @@ async function open(options = {}) {
   const calls = [];
   const sessions = new Map();
   const managedProfiles = new Map();
+  let shellClosed = false;
+  let reads = 0;
+  const terminalMetrics = { reading: 0, maxReading: 0 };
+  const sshFixture = { connectionName: "测试终端 A", host: "example.test", port: 22, username: "tester", authType: 1, status: 0 };
+  if (options.terminal) {
+    managedProfiles.set("host-a", { ...sshFixture, connectionId: "host-a" });
+    managedProfiles.set("host-b", { ...sshFixture, connectionId: "host-b", connectionName: "测试终端 B" });
+  }
   page.on("pageerror", (error) => errors.push(error.message));
   if (!options.managed) {
     await page.addInitScript(() => localStorage.setItem("huassh:connection-source:v1", "local"));
@@ -41,7 +50,8 @@ async function open(options = {}) {
     const path = endpoint.pathname.split("/").at(-1);
     const body = request.postDataJSON();
     const connectionId = endpoint.searchParams.get("connectionId");
-    calls.push({ path, body, origin: endpoint.origin, method: request.method(), connectionId });
+    const sessionId = endpoint.searchParams.get("sessionId");
+    calls.push({ path, body, origin: endpoint.origin, method: request.method(), connectionId, sessionId });
     let data;
     if (path === "connection_list") data = [...managedProfiles.values()];
     else if (path === "get_connection") data = managedProfiles.get(connectionId);
@@ -64,6 +74,29 @@ async function open(options = {}) {
       managedProfiles.get(connectionId).status = path === "connect" ? 1 : 0;
     }
     else if (path === "delete_connection") managedProfiles.delete(connectionId);
+    else if (path === "open") {
+      assert.equal(managedProfiles.get(body.connectionId).status, 1);
+      shellClosed = false;
+      reads = 0;
+      data = { sessionId: "pty-a", connectionId: body.connectionId, initialOutput: "\x1b[32m连接就绪\x1b[0m\r\n" };
+    }
+    else if (path === "read") {
+      assert.equal(sessionId, "pty-a");
+      terminalMetrics.reading++;
+      terminalMetrics.maxReading = Math.max(terminalMetrics.maxReading, terminalMetrics.reading);
+      const first = ++reads === 1;
+      // 故意让读请求比轮询间隔慢，验证不会有并发消费输出的请求。
+      await delay(350);
+      terminalMetrics.reading--;
+      data = { output: shellClosed ? "\r\n远端最后输出\r\n" : first ? "ready$ " : "", closed: shellClosed };
+    }
+    else if (path === "write") {
+      assert.equal(body.sessionId, "pty-a");
+      if (options.failWrite) return route.fulfill({ status: 200, headers, json: { code: "0001", info: "写入未确认。" } });
+      if (options.closeRemotely && body.input === "\r") shellClosed = true;
+    }
+    else if (path === "resize") assert.equal(body.sessionId, "pty-a");
+    else if (path === "close") assert.equal(sessionId, "pty-a");
     else if (path === "query_ai_agent_config_list") data = [
       { agentId: "diagram-fixture", agentName: "流程图助手" },
       { agentId: "chat-fixture", agentName: "通用聊天助手", privateConfig: "ignored" },
@@ -111,7 +144,7 @@ async function open(options = {}) {
     });
   }
   await page.goto(url);
-  return { page, calls, close: async () => { await context.close(); assert.deepEqual(errors, []); } };
+  return { page, calls, terminalMetrics, close: async () => { await context.close(); assert.deepEqual(errors, []); } };
 }
 
 test("旧默认地址迁移到 HuaSSH 后端，手动配置的其他地址保持不变", async () => {
@@ -203,13 +236,98 @@ test("服务端连接走 HTTP：写入、重载、查询详情、留空凭据、
     await row.getByRole("button", { name: "连接服务端 服务端测试" }).click();
     await row.getByText("已连接", { exact: true }).waitFor();
     assert.equal(calls.find((call) => call.path === "connect").connectionId, "managed-1");
-    assert.equal(await page.getByRole("button", { name: "连接", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "打开终端", exact: true }).isEnabled(), true);
     await row.getByRole("button", { name: "断开服务端 服务端测试" }).click();
     await row.getByText("未连接", { exact: true }).waitFor();
     await row.getByRole("button", { name: "删除 服务端测试" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "删除", exact: true }).click();
     await page.getByText("暂无 SSH 连接").waitFor();
     assert.equal(calls.find((call) => call.path === "delete_connection").method, "POST");
+  } finally { await app.close(); }
+});
+
+async function waitForCall(calls, predicate) {
+  for (let i = 0; i < 100; i++) {
+    const call = calls.find(predicate);
+    if (call) return call;
+    await delay(25);
+  }
+  assert.fail("未收到预期的终端请求");
+}
+
+test("浏览器接入服务端终端：打开、输出、输入顺序、尺寸、关闭相互独立", async () => {
+  const app = await open({ managed: true, terminal: true });
+  const { page, calls, terminalMetrics } = app;
+  const rows = page.locator(".xterm-rows");
+  try {
+    await page.getByRole("button", { name: "连接并打开" }).click();
+    await rows.getByText("连接就绪").waitFor();
+    await rows.getByText("ready$").waitFor();
+    const lifecycle = calls.filter(({ path }) => ["connect", "open", "read"].includes(path));
+    assert.deepEqual(lifecycle.slice(0, 3).map(({ path }) => path), ["connect", "open", "read"]);
+    const { body } = lifecycle[1];
+    assert.equal(body.connectionId, "host-a");
+    assert.ok(body.cols > 0 && body.rows > 0);
+
+    await page.locator(".profile-row").getByText("测试终端 B").click();
+    assert.equal(await page.locator(".terminal-tab-label").textContent(), "测试终端 A");
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.insertText("中文");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Control+c");
+    await waitForCall(calls, ({ path, body }) => path === "write" && body.input === "\x03");
+    assert.deepEqual(calls.filter(({ path }) => path === "write").map(({ body }) => body.input),
+      ["中文", "\x1b[A", "\x03"]);
+    await page.getByRole("separator", { name: "调整 AI 助手宽度" }).press("End");
+    await waitForCall(calls, ({ path, body: size }) => path === "resize" && size.cols !== body.cols);
+    assert.equal(terminalMetrics.maxReading, 1);
+
+    await page.getByRole("button", { name: "关闭终端" }).click();
+    await page.getByRole("button", { name: "打开终端", exact: true }).waitFor();
+    const count = calls.filter(({ path }) => path === "read").length;
+    await delay(650);
+    assert.equal(calls.filter(({ path }) => path === "read").length, count);
+    assert.equal(calls.filter(({ path }) => path === "close").length, 1);
+    assert.equal(calls.filter(({ path }) => path === "disconnect" || path === "exec").length, 0);
+    await page.locator(".profile-row").getByText("测试终端 A").click();
+    await page.getByRole("button", { name: "打开终端", exact: true }).click();
+    await rows.getByText("ready$").waitFor();
+    assert.equal(calls.filter(({ path }) => path === "connect").length, 1);
+    await page.getByRole("button", { name: "关闭终端" }).click();
+    await page.getByRole("button", { name: "打开终端", exact: true }).waitFor();
+  } finally { await app.close(); }
+});
+
+test("服务端 Shell 退出时保留最后输出并停止轮询，不主动断开 SSH", async () => {
+  const app = await open({ managed: true, terminal: true, closeRemotely: true, viewport: { width: 390, height: 844 } });
+  const { page, calls } = app;
+  const rows = page.locator(".xterm-rows");
+  try {
+    await page.getByRole("button", { name: "打开终端", exact: true }).click();
+    await rows.getByText("ready$").waitFor();
+    await page.locator(".xterm-helper-textarea").press("Enter");
+    await rows.getByText("远端最后输出").waitFor();
+    await rows.getByText("[终端会话已结束]").waitFor();
+    await page.getByRole("button", { name: "打开终端", exact: true }).waitFor();
+    const count = calls.filter(({ path }) => path === "read").length;
+    await delay(650);
+    assert.equal(calls.filter(({ path }) => path === "read").length, count);
+    assert.equal(calls.filter(({ path }) => path === "disconnect" || path === "close").length, 0);
+  } finally { await app.close(); }
+});
+
+test("终端写入未确认时暂停后续按键，不重发", async () => {
+  const app = await open({ managed: true, terminal: true, failWrite: true });
+  const { page, calls } = app;
+  try {
+    await page.getByRole("button", { name: "打开终端", exact: true }).click();
+    await page.locator(".xterm-rows").getByText("ready$").waitFor();
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.type("abc");
+    await page.locator(".terminal-error").getByText(/输入已暂停/).waitFor();
+    assert.deepEqual(calls.filter(({ path }) => path === "write").map(({ body }) => body.input), ["a"]);
+    await page.getByRole("button", { name: "关闭终端" }).click();
+    await page.getByRole("button", { name: "打开终端", exact: true }).waitFor();
   } finally { await app.close(); }
 });
 

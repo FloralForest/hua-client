@@ -2,7 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Cable, LayoutPanelLeft, MessageSquare, Monitor, Moon, PanelLeft, Plus, Settings, SquareTerminal, Sun, X } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatPane } from "./ChatPane";
-import { getConnectionList, type ManagedProfile } from "./api/sshConnection";
+import { ConnectionStatus, getConnectionList, type ManagedProfile } from "./api/sshConnection";
 import { errorMessage, useConnectionStore } from "./connectionStore";
 import { LeftSidebar, sidebarViews, type SidebarView } from "./LeftSidebar";
 import { PanelDivider } from "./PanelDivider";
@@ -48,6 +48,7 @@ export default function App() {
   const modal = useRef<HTMLDialogElement>(null);
   const profiles = source === "server" ? server.profiles : localProfiles;
   const selected = profiles.find((item) => item.id === selectedId) ?? profiles[0];
+  const managedTarget = source === "server" ? server.profiles.find((item) => item.id === selected?.id) : undefined;
 
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
@@ -180,7 +181,10 @@ export default function App() {
   }
 
   const mode = isTauri() ? "桌面客户端" : "网页预览";
-  const status = { idle: "SSH 未连接", connecting: "正在启动 SSH", running: "SSH 进程运行中", closing: "正在断开 SSH" }[connection.status];
+  const status = (connection.mode === "server"
+    ? { idle: managedTarget?.status === ConnectionStatus.CONNECTED ? "SSH 已连接 · 终端未打开" : "SSH 未连接",
+      connecting: "正在打开服务端终端", running: "服务端终端已打开", closing: "正在关闭终端" }
+    : { idle: "SSH 未连接", connecting: "正在启动 SSH", running: "SSH 进程运行中", closing: "正在断开 SSH" })[connection.status];
   const currentTarget = connection.profile ?? selected;
   const target = currentTarget && `${currentTarget.username}@${currentTarget.host}:${currentTarget.port}`;
   const headerButtons = [
@@ -245,7 +249,14 @@ export default function App() {
         controls="left-sidebar" direction={1} value={leftPx} min={minLeft}
         max={Math.min(440, sideBudget - (right ? (terminal ? rightPx : minRight) : 0))}
         onResize={setLeftWidth} /></div>}
-      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} onAdd={addConnection} />
+      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} onAdd={addConnection}
+        server={source === "server" ? {
+          base: agentUrl,
+          ready: !!managedTarget && !server.loading && !server.pending && managedTarget.status !== ConnectionStatus.CONNECTING,
+          connected: managedTarget?.status === ConnectionStatus.CONNECTED,
+          ensureConnected: () => managedTarget ? server.ensureConnected(managedTarget) : Promise.reject(new Error("请先选择 SSH 连接。")),
+          refresh: server.refresh,
+        } : undefined} />
       {rightDivider && <div class="divider-right"><PanelDivider label="调整 AI 助手宽度" controls="right-sidebar" direction={-1}
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}

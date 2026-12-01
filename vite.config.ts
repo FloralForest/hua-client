@@ -16,8 +16,11 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
-    // SSH 管理接口默认走本机 HuaSSH 服务，不影响已有的智能体服务配置。
-    proxy: { "/api/v1/ssh": "http://127.0.0.1:8092" },
+    // 即使开发服务器绑定了局域网地址，也不能用代理绕过 SSH 接口的本机访问限制。
+    proxy: { "/api/v1/ssh": {
+      target: "http://127.0.0.1:8092",
+      bypass: (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") ? undefined : false,
+    } },
     host: host || false,
     hmr: host
       ? {

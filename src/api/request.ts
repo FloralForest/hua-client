@@ -12,7 +12,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-type Options = { body?: unknown; query?: Record<string, string>; signal?: AbortSignal; timeout?: number };
+type Options = { body?: unknown; query?: Record<string, string>; signal?: AbortSignal; timeout?: number; keepalive?: boolean };
 
 export async function request(base: string, method: "GET" | "POST", path: string, options: Options = {}): Promise<unknown> {
   // 只代理开发态默认地址；自定义地址和打包后的客户端直接连接所配置的服务。
@@ -26,7 +26,7 @@ export async function request(base: string, method: "GET" | "POST", path: string
   const timer = window.setTimeout(() => { timedOut = true; cancel(); }, options.timeout ?? 15_000);
   try {
     const response = await fetch(`${origin}${path}${query}`, {
-      method, signal: controller.signal, credentials: "omit", redirect: "error", cache: "no-store",
+      method, signal: controller.signal, credentials: "omit", redirect: "error", cache: "no-store", keepalive: options.keepalive,
       headers: options.body === undefined ? { Accept: "application/json" } : {
         Accept: "application/json", "Content-Type": "application/json",
       },
