@@ -260,7 +260,7 @@ export default function App() {
       {rightDivider && <div class="divider-right"><PanelDivider label="调整 AI 助手宽度" controls="right-sidebar" direction={-1}
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}
-      <ChatPane hidden={!right} base={agentUrl} onSettings={() => open({ kind: "settings" })} />
+      <ChatPane hidden={!right} base={agentUrl} connection={connection} onSettings={() => open({ kind: "settings" })} />
 
       <footer class="statusbar">
         <span class="status-chip"><Cable size={14} /> HuaSSH</span>

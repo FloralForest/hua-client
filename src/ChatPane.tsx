@@ -1,13 +1,20 @@
-import { Bot, ChevronDown, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Settings2, Sparkles, Square, User } from "lucide-preact";
+import { Bot, ChevronDown, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Settings2, Sparkles, Square, Timer, User } from "lucide-preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { createSession, loadAgents, sendChat, type Agent } from "./agent";
+import type { TerminalConnection } from "./TerminalPane";
 
 type Message = { id: string; role: "assistant" | "user"; label: string; time: string; text: string };
-type Props = { hidden: boolean; base: string; onSettings: () => void };
+type Props = { hidden: boolean; base: string; connection: TerminalConnection; onSettings: () => void };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const examples = ["如何检查 Linux 磁盘空间？", "SSH 连接超时怎么排查？"];
+const phaseLabel = { session: "建立聊天会话", waiting: "等待智能体回复", receiving: "接收回复中",
+  tool_call: "工具处理中", tool_result: "已收到工具结果" } as const;
+type Phase = keyof typeof phaseLabel;
 
-export function ChatPane({ hidden, base, onSettings }: Props) {
+export function ChatPane({ hidden, base, connection, onSettings }: Props) {
+  // 保持打开时的服务地址和真实终端一致，不能将旧服务的会话传到新服务。
+  const terminalSessionId = connection.status === "running" && connection.mode === "server" && connection.base === base
+    ? connection.sessionId : undefined;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "offline">("loading");
@@ -15,8 +22,11 @@ export function ChatPane({ hidden, base, onSettings }: Props) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>("waiting");
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
   const flight = useRef<AbortController | null>(null);
+  const started = useRef(0);
   const session = useRef<string | null>(null);
   const previousAgent = useRef("");
   const user = useRef("");
@@ -41,6 +51,11 @@ export function ChatPane({ hidden, base, onSettings }: Props) {
     setAgents([]);
     setAgentId("");
   }, [base]);
+
+  useLayoutEffect(() => {
+    // 终端关闭或重连后换聊天上下文，防止旧服务器的对话继续用于新终端。
+    clearConversation();
+  }, [terminalSessionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,6 +83,11 @@ export function ChatPane({ hidden, base, onSettings }: Props) {
 
   useEffect(() => () => { flight.current?.abort(); }, []);
   useEffect(() => {
+    if (!busy) return;
+    const ticker = window.setInterval(() => setElapsed(Math.floor((performance.now() - started.current) / 1000)), 1000);
+    return () => window.clearInterval(ticker);
+  }, [busy]);
+  useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [messages, busy, error, hidden]);
 
@@ -80,20 +100,34 @@ export function ChatPane({ hidden, base, onSettings }: Props) {
     const context = { agentId: selected.agentId, userId: user.current };
     let timedOut = false;
     const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 180_000);
+    const replyMessage = { id: crypto.randomUUID(), role: "assistant" as const, label: selected.agentName, time: clock() };
+    started.current = performance.now();
+    setElapsed(0);
+    setPhase(session.current ? "waiting" : "session");
     setBusy(true);
     setError("");
     setDraft("");
     setMessages((items) => [...items, { id: crypto.randomUUID(), role: "user", label: "你", time: clock(), text }]);
+    function renderReply(content: string) {
+      if (flight.current !== controller || !content) return;
+      setMessages((items) => items.some((item) => item.id === replyMessage.id)
+        ? items.map((item) => item.id === replyMessage.id ? { ...item, text: content } : item)
+        : [...items, { ...replyMessage, text: content }]);
+    }
     try {
       const id = session.current ?? await createSession(base, context, controller.signal);
       if (flight.current !== controller) return;
       session.current = id;
-      const reply = await sendChat(base, { ...context, sessionId: id, message: text }, controller.signal);
-      if (flight.current === controller) {
-        setMessages((items) => [...items, {
-          id: crypto.randomUUID(), role: "assistant", label: selected.agentName, time: clock(), text: reply,
-        }]);
-      }
+      setPhase("waiting");
+      const reply = await sendChat(base, { ...context, sessionId: id, message: text, terminalSessionId }, controller.signal, (event) => {
+        if (flight.current !== controller || controller.signal.aborted) return;
+        if (event.kind === "text") {
+          setPhase("receiving");
+          renderReply(event.text);
+        } else setPhase(event.kind);
+      });
+      controller.signal.throwIfAborted();
+      renderReply(reply);
     } catch (cause) {
       if (flight.current !== controller) return;
       // 请求可能已经到达后端；不自动重发，也不再复用可能仍在执行的会话。
@@ -142,10 +176,17 @@ export function ChatPane({ hidden, base, onSettings }: Props) {
             <div class="message-text">{message.text}</div>
           </article>
         ))}
-        {busy && <div class="chat-wait" role="status"><LoaderCircle size={15} class="spin" /> 等待智能体回复</div>}
+        {busy && <div class="chat-wait" role="status">
+          <LoaderCircle size={14} class="spin" /> <span>{phaseLabel[phase]}</span>
+          <span class="chat-elapsed" aria-label={"已等待 " + elapsed + " 秒"}><Timer size={13} />{elapsed} 秒</span>
+        </div>}
         {error && <p class="chat-error" role="alert">{error}</p>}
       </div>
       <div class="composer-wrap">
+        <div class="chat-connection" title={terminalSessionId ? connection.profile?.name : undefined}>
+          <span class={`status-dot ${terminalSessionId ? "online" : ""}`} />
+          {terminalSessionId ? `已连接终端 · ${connection.profile?.name ?? "SSH"}` : "未绑定服务端终端"}
+        </div>
         <form class="composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <textarea ref={input} value={draft} aria-label="AI 对话输入" maxLength={4000} rows={3}
             placeholder="输入消息…" onInput={(event) => setDraft(event.currentTarget.value)}

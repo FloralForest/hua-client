@@ -12,9 +12,11 @@ import type { SshProfile } from "./workspace";
 type StreamEvent = { kind: "output"; bytes: number[] } | { kind: "closed"; code: number | null };
 export type TerminalStatus = "idle" | "connecting" | "running" | "closing";
 type Mode = "server" | "local";
-export type TerminalConnection = { status: TerminalStatus; profile?: SshProfile; mode?: Mode };
+export type TerminalConnection = { status: TerminalStatus; profile?: SshProfile; mode?: Mode; sessionId?: string; base?: string };
 type Transport = {
   mode: Mode;
+  sessionId?: string;
+  base?: string;
   write?: (data: string) => Promise<void>;
   resize?: (size: TerminalSize) => void;
   close?: (keepalive?: boolean) => Promise<void>;
@@ -47,7 +49,10 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
   const canOpen = !!profile && (server ? server.ready : desktop);
 
   useEffect(() => {
-    onConnection({ status, profile: active ? lastProfile : undefined, mode });
+    // 只发布运行中的服务端 Shell ID；连接配置 ID 和本机进程 ID 不能用于 AI 工具绑定。
+    onConnection({ status, profile: active ? lastProfile : undefined, mode,
+      sessionId: status === "running" ? current.current?.sessionId : undefined,
+      base: current.current?.base });
   }, [status, active, lastProfile, mode, onConnection]);
 
   useEffect(() => {
@@ -178,7 +183,7 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
             if (current.current === session) setError("窗口大小同步失败。" + errorMessage(cause));
           },
         });
-        Object.assign(session, remote);
+        Object.assign(session, remote, { sessionId, base });
         term.write(initialOutput);
         void remote.start();
         if (term.cols !== size.cols || term.rows !== size.rows) remote.resize({ cols: term.cols, rows: term.rows });

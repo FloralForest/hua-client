@@ -8,8 +8,40 @@ let server;
 let browser;
 let url;
 
+function installChatFixture(vite) {
+  vite.middlewares.use("/api/v1/chat_stream", async (request, response) => {
+    const buffers = [];
+    for await (const chunk of request) buffers.push(chunk);
+    const { message } = JSON.parse(Buffer.concat(buffers).toString());
+    response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=UTF-8" });
+    response.write(": heartbeat\r\n\r\n");
+    const event = (body) => JSON.stringify(body) + "\n";
+    if (message === "等待分片") {
+      await delay(1200);
+      response.write(event({ event: "tool_call", content: "private-tool-data" }));
+      await delay(240);
+    }
+    // 在中文字符的 UTF-8 编码中间切一刀，不能靠一次 JSON.parse 收完。
+    const first = Buffer.from(event({ event: "text", content: "第一段", fullText: "第一段" }));
+    const split = first.indexOf(Buffer.from("第")) + 1;
+    response.write(first.subarray(0, split));
+    await delay(25);
+    response.write(first.subarray(split));
+    if (message === "只停止等待") return;
+    if (message === "中途断流") return response.end();
+    await delay(400);
+    if (response.destroyed) return;
+    response.write(event({ event: "tool_result", content: "private-tool-data" }));
+    response.write(event({ event: "text", content: "第二段", fullText: "第一段第二段" }));
+    response.end(JSON.stringify({ event: "done", content: "第一段第二段" }));
+  });
+}
+
 before(async () => {
-  server = await createServer({ logLevel: "silent", server: { host: "127.0.0.1", port: 0, hmr: false } });
+  server = await createServer({
+    logLevel: "silent", server: { host: "127.0.0.1", port: 0, hmr: false },
+    plugins: [{ name: "test-chat-stream", configureServer: installChatFixture }],
+  });
   await server.listen();
   url = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" });
@@ -41,6 +73,9 @@ async function open(options = {}) {
   }
   if (options.legacyAgentUrl) {
     await page.addInitScript((value) => localStorage.setItem("huassh:agent-url:v1", value), options.legacyAgentUrl);
+  }
+  if (options.streamChunks) {
+    await page.addInitScript((value) => localStorage.setItem("huassh:agent-url:v2", value), url);
   }
   await context.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -105,7 +140,12 @@ async function open(options = {}) {
       if (!sessions.has(body.userId)) sessions.set(body.userId, `session-${sessions.size + 1}`);
       data = { sessionId: sessions.get(body.userId) };
     }
-    else if (path === "chat") data = { content: "测试回复：命令没有自动执行。" };
+    else if (path === "chat_stream") {
+      if (options.streamChunks) return route.continue();
+      const reply = "测试回复：命令没有自动执行。";
+      return route.fulfill({ status: 200, headers, contentType: "application/x-ndjson; charset=utf-8",
+        body: JSON.stringify({ event: "done", content: reply }) + "\n" });
+    }
     else throw new Error("Unexpected fixture call: " + path);
     return route.fulfill({ status: 200, headers, json: { code: "0000", data } });
   });
@@ -298,6 +338,39 @@ test("浏览器接入服务端终端：打开、输出、输入顺序、尺寸�
   } finally { await app.close(); }
 });
 
+test("AI 对话绑定真实终端，侧栏选择不改去向，关闭后不再携带旧会话", async () => {
+  const app = await open({ managed: true, terminal: true });
+  const { page, calls } = app;
+  try {
+    await page.getByRole("button", { name: "连接并打开" }).click();
+    await page.locator(".xterm-rows").getByText("ready$").waitFor();
+    await page.getByText("已连接终端 · 测试终端 A", { exact: true }).waitFor();
+    // B 仅是侧栏选中项；实际 Shell 仍是 A，不能错绑 connectionId。
+    await page.locator(".profile-row").getByText("测试终端 B").click();
+    const input = page.getByRole("textbox", { name: "AI 对话输入" });
+    await input.fill("检查服务器状态");
+    await page.getByRole("button", { name: "发送消息" }).click();
+    await page.locator(".message-assistant").waitFor();
+    const bound = calls.filter(({ path }) => path === "chat_stream").at(-1).body;
+    assert.equal(bound.terminalSessionId, "pty-a");
+    assert.notEqual(bound.sessionId, bound.terminalSessionId);
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("pty-a")), false);
+    // 隐藏面板不关闭终端，也不丢失绑定。
+    await page.getByRole("button", { name: "终端显示切换" }).click();
+    await page.getByText("已连接终端 · 测试终端 A", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "终端显示切换" }).click();
+    await page.getByRole("button", { name: "关闭终端" }).click();
+    await page.getByText("未绑定服务端终端", { exact: true }).waitFor();
+    await input.fill("普通聊天");
+    await page.getByRole("button", { name: "发送消息" }).click();
+    await page.locator(".message-assistant").waitFor();
+    const unbound = calls.filter(({ path }) => path === "chat_stream").at(-1).body;
+    assert.equal(Object.hasOwn(unbound, "terminalSessionId"), false);
+    assert.notEqual(unbound.sessionId, bound.sessionId);
+    assert.equal(calls.filter(({ path }) => path === "write" || path === "exec").length, 0);
+  } finally { await app.close(); }
+});
+
 test("服务端 Shell 退出时保留最后输出并停止轮询，不主动断开 SSH", async () => {
   const app = await open({ managed: true, terminal: true, closeRemotely: true, viewport: { width: 390, height: 844 } });
   const { page, calls } = app;
@@ -363,11 +436,11 @@ test("AI 左用户右，普通 Enter 换行，同一会话复用，选择 Agent 
     await input.press("Enter");
     await input.press("Control+Enter");
     await app.page.locator(".message-assistant").getByText("测试回复：命令没有自动执行。").waitFor();
-    assert.equal(app.calls.filter((x) => x.path === "chat")[0].body.agentId, "chat-fixture");
+    assert.equal(app.calls.filter((x) => x.path === "chat_stream")[0].body.agentId, "chat-fixture");
     await input.fill("第二条消息");
     await app.page.getByRole("button", { name: "发送消息" }).click();
     await app.page.waitForFunction(() => document.querySelectorAll(".message-assistant").length === 2);
-    const sent = app.calls.filter((x) => x.path === "chat").map((x) => x.body);
+    const sent = app.calls.filter((x) => x.path === "chat_stream").map((x) => x.body);
     assert.equal(sent[0].sessionId, sent[1].sessionId);
     assert.deepEqual(Object.keys(sent[0]).sort(), ["agentId", "message", "sessionId", "userId"]);
     const hi = await app.page.locator(".message-assistant .message-text").first().boundingBox();
@@ -378,7 +451,7 @@ test("AI 左用户右，普通 Enter 换行，同一会话复用，选择 Agent 
     await app.page.getByRole("button", { name: "发送消息" }).click();
     await app.page.locator(".message-assistant").getByText("流程图助手").waitFor();
     assert.equal(app.calls.filter((x) => x.path === "create_session").length, 2);
-    const switched = app.calls.filter((x) => x.path === "chat").at(-1).body;
+    const switched = app.calls.filter((x) => x.path === "chat_stream").at(-1).body;
     assert.notEqual(switched.userId, sent[0].userId);
     assert.notEqual(switched.sessionId, sent[0].sessionId);
     await app.page.getByRole("button", { name: "新建对话", exact: true }).click();
@@ -386,10 +459,53 @@ test("AI 左用户右，普通 Enter 换行，同一会话复用，选择 Agent 
     await input.fill("新对话消息");
     await app.page.getByRole("button", { name: "发送消息" }).click();
     await app.page.locator(".message-assistant").getByText("流程图助手").waitFor();
-    const fresh = app.calls.filter((x) => x.path === "chat").at(-1).body;
+    const fresh = app.calls.filter((x) => x.path === "chat_stream").at(-1).body;
     assert.notEqual(fresh.userId, switched.userId);
     assert.notEqual(fresh.sessionId, switched.sessionId);
   } finally { await app.close(); }
+});
+
+test("流式对话逐段显示中文、实际工具阶段和耗时，并去重累计文本", async () => {
+  const app = await open({ streamChunks: true });
+  try {
+    const { page } = app;
+    page.setDefaultTimeout(6000);
+    await page.getByRole("textbox", { name: "AI 对话输入" }).fill("等待分片");
+    await page.getByRole("button", { name: "发送消息" }).click();
+    const progress = page.locator(".chat-wait");
+    await progress.getByText("等待智能体回复").waitFor();
+    await progress.locator(".chat-elapsed[aria-label='已等待 1 秒']").waitFor();
+    await progress.getByText("工具处理中").waitFor();
+    const reply = page.locator(".message-assistant .message-text");
+    await page.locator(".chat-transcript").getByText("第一段", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "停止等待" }).isVisible(), true);
+    await page.locator(".chat-transcript").getByText("第一段第二段", { exact: true }).waitFor();
+    await progress.waitFor({ state: "hidden" });
+    assert.equal(await reply.count(), 1);
+    assert.equal(await page.getByText("private-tool-data").count(), 0);
+  } catch (error) {
+    throw new Error(await app.page.locator(".chat-transcript").innerText(), { cause: error });
+  } finally { await app.close(); }
+});
+
+test("流式断线或主动停止保留部分内容，不自动重发", async () => {
+  for (const [message, error] of [["中途断流", "回复中断，未收到完成事件。"], ["只停止等待", "已停止等待。"]]) {
+    const app = await open({ streamChunks: true });
+    try {
+      const { page } = app;
+      page.setDefaultTimeout(6000);
+      await page.getByRole("textbox", { name: "AI 对话输入" }).fill(message);
+      await page.getByRole("button", { name: "发送消息" }).click();
+      const reply = page.locator(".message-assistant .message-text");
+      await page.locator(".chat-transcript").getByText("第一段", { exact: true }).waitFor();
+      if (message === "只停止等待") await page.getByRole("button", { name: "停止等待" }).click();
+      await page.locator(".chat-transcript").getByText(error, { exact: true }).waitFor();
+      assert.equal(await reply.textContent(), "第一段");
+      assert.equal(app.calls.filter(({ path }) => path === "chat_stream").length, 1);
+    } catch (error) {
+      throw new Error(await app.page.locator(".chat-transcript").innerText(), { cause: error });
+    } finally { await app.close(); }
+  }
 });
 
 test("桌面桥转发终端输入输出，断开回到空闲；AI 消息不调用 SSH", async () => {

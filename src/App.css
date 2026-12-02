@@ -229,6 +229,8 @@ h1, h2, p { margin: 0; }
 .message-user .message-text { border-color: var(--blue-line); background: var(--blue-soft); }
 .chat-wait, .chat-error { display: flex; align-items: center; gap: 7px; color: var(--muted); padding: 8px 3px; overflow-wrap: anywhere; }
 .chat-error { color: var(--danger); line-height: 1.55; }
+.chat-wait > svg { flex: none; color: var(--accent); }
+.chat-elapsed { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--subtle); font-size: 11px; font-variant-numeric: tabular-nums; }
 .composer-wrap { padding: 10px 12px 8px; border-top: 1px solid var(--line); }
 .composer { border: 1px solid var(--control-line); border-radius: 7px; background: var(--panel); padding: 9px; }
 .composer:focus-within { border-color: var(--blue); }
