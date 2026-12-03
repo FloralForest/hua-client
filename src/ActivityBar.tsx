@@ -1,9 +1,10 @@
-import { Files, Server } from "lucide-preact";
+import { Files, Server, Workflow } from "lucide-preact";
 
 // 功能入口集中定义；后续新增功能在竖栏扩展，不再占用内容区的横向标签位置。
 const activities = [
   { id: "servers", label: "服务器", panel: "server-content", Icon: Server },
   { id: "files", label: "文件目录", panel: "files-content", Icon: Files },
+  { id: "diagram", label: "流程图", panel: "diagram-content", Icon: Workflow },
 ] as const;
 
 export type SidebarView = typeof activities[number]["id"];

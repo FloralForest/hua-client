@@ -102,6 +102,9 @@ after(async () => {
 
 async function open(options = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1440, height: 900 } });
+  // 功能栏键盘 End 现在会选中流程图；旧 SSH 回归也不应因此访问外部编辑器。
+  await context.route("https://embed.diagrams.net/**", (route) => route.fulfill({ contentType: "text/html", body:
+    `<script>addEventListener('message',e=>{try{const m=JSON.parse(e.data);if(m.action==='load')parent.postMessage(JSON.stringify({event:'load',xml:m.xml}),e.origin)}catch{}});setTimeout(()=>parent.postMessage(JSON.stringify({event:'init'}),${JSON.stringify(url)}),50)</script>` }));
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
@@ -1103,7 +1106,7 @@ test("竖向功能栏独立保留，切换与键盘导航保留侧栏内容且�
     const rail = page.getByRole("tablist", { name: "功能导航", exact: true });
     assert.equal(await rail.getAttribute("aria-orientation"), "vertical");
     assert.equal(await page.locator("#left-sidebar [role='tablist']").count(), 0);
-    assert.deepEqual(await rail.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-label"))), ["服务器", "文件目录"]);
+    assert.deepEqual(await rail.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-label"))), ["服务器", "文件目录", "流程图"]);
     const servers = rail.getByRole("tab", { name: "服务器", exact: true });
     const files = rail.getByRole("tab", { name: "文件目录", exact: true });
     const first = await servers.boundingBox();
@@ -1127,8 +1130,9 @@ test("竖向功能栏独立保留，切换与键盘导航保留侧栏内容且�
     await page.locator(".sidebar-heading").getByRole("heading", { name: "SSH 服务器", exact: true }).waitFor();
     assert.equal(await page.getByLabel("搜索服务器").inputValue(), "测试终端 A");
     await servers.press("End");
-    await page.locator(".sidebar-heading").getByRole("heading", { name: "文件目录", exact: true }).waitFor();
-    await files.press("Home");
+    await page.locator("#diagram-content").waitFor({ state: "visible" });
+    assert.equal(await rail.getByRole("tab", { name: "流程图", exact: true }).getAttribute("aria-selected"), "true");
+    await rail.getByRole("tab", { name: "流程图", exact: true }).press("Home");
     await page.locator(".sidebar-heading").getByRole("heading", { name: "SSH 服务器", exact: true }).waitFor();
     assert.equal(calls.filter(({ path }) => path === "connect").length, 1);
     assert.equal(calls.filter(({ path }) => path === "open").length, 1);

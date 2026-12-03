@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { lazy, Suspense } from "preact/compat";
 import { Monitor, Moon, PanelLeft, PanelRight, Settings, SquareTerminal, Sun, X } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ActivityBar, type SidebarView } from "./ActivityBar";
@@ -25,6 +26,7 @@ const clamp = (width: number, min: number, max: number) => Math.max(min, Math.mi
 type Dialog = { kind: "edit"; profile?: SshProfile } | { kind: "managed"; profile?: ManagedProfile }
   | { kind: "delete"; profile: SshProfile; managed: boolean } | { kind: "settings" };
 const sourceKey = "huassh:connection-source:v1";
+const DiagramWorkspace = lazy(() => import("./diagram/DiagramWorkspace"));
 
 export default function App() {
   const [localProfiles, setLocalProfiles] = useState(readProfiles);
@@ -33,6 +35,8 @@ export default function App() {
   });
   const [selectedId, setSelectedId] = useState("");
   const [sidebarView, setSidebarView] = useState<SidebarView>("servers");
+  const [visitedDiagram, setVisitedDiagram] = useState(false);
+  const drawing = sidebarView === "diagram";
   const [panels, setPanels] = useState({ sidebar: true, terminal: true, chat: true });
   const [focus, setFocus] = useState<Panel>("terminal");
   const [leftWidth, setLeftWidth] = useState(232);
@@ -64,7 +68,7 @@ export default function App() {
 
   const narrow = viewport < narrowWidth;
   const focusedPanel = panels[focus] ? focus : (["terminal", "sidebar", "chat"] as const).find((panel) => panels[panel]);
-  const shown = (panel: Panel) => panels[panel] && (!narrow || focusedPanel === panel);
+  const shown = (panel: Panel) => !drawing && panels[panel] && (!narrow || focusedPanel === panel);
   const left = shown("sidebar");
   const right = shown("chat");
   const terminal = shown("terminal");
@@ -94,6 +98,7 @@ export default function App() {
   function selectSidebar(view: SidebarView) {
     // 竖栏始终独立保留；点击功能时恢复内容侧栏，窄屏下也能直接切换到对应面板。
     setSidebarView(view);
+    if (view === "diagram") setVisitedDiagram(true);
     setPanels((state) => ({ ...state, sidebar: true }));
     setFocus("sidebar");
   }
@@ -239,10 +244,10 @@ export default function App() {
           <span class="brand-mark"><SquareTerminal size={17} /></span>
           <strong>HuaSSH</strong>
         </div>
-        <span class="workspace-caption">远程工作台</span>
+        <span class="workspace-caption">{drawing ? "流程图工作台" : "远程工作台"}</span>
         <div class="title-spacer" />
         <div class="title-actions">
-          <div class="panel-tools" aria-label="面板布局">
+          <div class="panel-tools" aria-label="面板布局" hidden={drawing}>
             {headerButtons.map(([panel, label, id, Icon]) => {
               const visible = shown(panel);
               return <button class="icon-button" key={panel} type="button" title={`${visible ? "隐藏" : "显示"}${label}`}
@@ -256,7 +261,7 @@ export default function App() {
         </div>
       </header>
 
-      <ActivityBar view={sidebarView} expanded={left} onSelect={selectSidebar} />
+      <ActivityBar view={sidebarView} expanded={drawing || left} onSelect={selectSidebar} />
       <LeftSidebar hidden={!left} profiles={profiles} selected={selected}
         activeId={connection.status === "running" && connection.mode === source
           && (source === "local" || connection.base === agentUrl) ? connection.profile?.id : undefined}
@@ -291,6 +296,14 @@ export default function App() {
         <ChatPane hidden={false} base={agentUrl} connection={connection}
           onComplete={() => setFilesRevision((value) => value + 1)} />
       </aside>
+
+      {/* 切换功能只隐藏画布，不卸载 iframe；SSH 组件也保留挂载，不重连、不清空双方草稿。 */}
+      {visitedDiagram && <section id="diagram-content" class="diagram-view" role="tabpanel" aria-labelledby="activity-diagram"
+        inert={!drawing} data-inactive={!drawing || undefined}>
+        <Suspense fallback={<p class="diagram-loading" role="status">正在加载流程图…</p>}>
+          <DiagramWorkspace key={agentUrl} base={agentUrl} theme={theme.name} />
+        </Suspense>
+      </section>}
 
       <footer class="statusbar">
         <span class="footer-session" role="status"><span class={`status-dot ${connection.status === "running" ? "online" : ""}`} /> {status}</span>

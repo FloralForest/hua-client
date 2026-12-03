@@ -72,8 +72,10 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
     }, 6000);
     setStatus("loading");
     setAgentError("");
-    loadAgents(base, controller.signal).then((list) => {
+    loadAgents(base, controller.signal).then((available) => {
       if (controller.signal.aborted) return;
+      // 绘图 100004 由左侧独立画布消费 JSON/NDJSON，不能从 SSH 助手误走终端 SSE。
+      const list = available.filter((agent) => agent.agentId !== "100004");
       setAgents(list);
       setAgentId((current) => {
         if (list.some((agent) => agent.agentId === current)) return current;

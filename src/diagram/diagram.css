@@ -1,0 +1,139 @@
+/* 所有迁入样式限定到绘图工作区，避免影响现有 SSH 终端和 AI 消息。 */
+.workspace { position: relative; }
+.diagram-view { grid-row: 2; grid-column: 2 / -1; min-width: 0; min-height: 0; z-index: 2; }
+.diagram-view[data-inactive] { position: absolute; inset: 48px 0 24px var(--activity-width); visibility: hidden; pointer-events: none; }
+.diagram-loading { padding: 24px; color: var(--muted); }
+.diagram-root {
+  --bookmark-track: 38px;
+  --bookmark-gap: 0px;
+  --assistant-track: 0px;
+  --assistant-gap: 0px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--bookmark-track) var(--bookmark-gap) minmax(0, 1fr) var(--assistant-gap) var(--assistant-track);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%; min-width: 0; min-height: 0; overflow: hidden;
+  background: var(--panel); letter-spacing: 0;
+
+  & > * { grid-row: 1; min-width: 0; min-height: 0; }
+  h1, h2, h3 { font-size: 13px; margin: 0; }
+  .diagram-area { grid-column: 3; display: flex; flex-direction: column; background: var(--panel); }
+  .workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .workspace-brand, .workspace-actions { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .workspace-brand { color: var(--blue); flex: none; }
+  .workspace-brand h1 { color: var(--text); white-space: nowrap; }
+  .workspace-status { color: var(--muted); font-size: 11px; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .workspace-status[data-phase="ready"] { color: var(--accent); }
+  .workspace-status[data-phase="error"] { color: var(--danger); }
+  .workspace-actions .icon-button { width: 30px; height: 30px; }
+  .workspace-actions .icon-button:has(small) { width: 38px; grid-template-columns: auto auto; gap: 1px; font-size: 9px; }
+  .editor-host { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  .editor-host iframe { display: block; border: 0; width: 100%; height: 100%; background: var(--panel); }
+  .editor-state { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; text-align: center; padding: 15px; background: var(--panel); color: var(--muted); }
+  .editor-state > svg { color: var(--blue); }
+  .export-error { padding: 8px 12px; color: var(--danger); border-bottom: 1px solid var(--danger-line); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .workspace-divider { display: none; align-items: center; justify-content: center; border-left: 1px solid var(--line); cursor: col-resize; color: var(--subtle); touch-action: none; background: var(--surface); }
+  .workspace-divider:hover, .workspace-divider[data-dragging] { background: var(--blue-soft); color: var(--blue); }
+  .bookmark-divider { grid-column: 2; }
+  .assistant-divider { grid-column: 4; }
+  &:has(.workspace-divider[data-dragging]) iframe { pointer-events: none; }
+
+  .bookmark-sidebar { grid-column: 1; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); }
+  .bookmark-rail { display: flex; justify-content: center; padding-top: 5px; }
+  .bookmark-sidebar-content { display: none; flex: 1; flex-direction: column; min-height: 0; padding: 12px 8px; }
+  .bookmark-backdrop { display: none; }
+  .bookmark-sidebar.is-open .bookmark-sidebar-content { position: absolute; z-index: 41; inset: 0 auto 0 0; display: flex; width: min(280px, calc(100% - 16px)); background: var(--surface); border-right: 1px solid var(--line); }
+  .bookmark-sidebar.is-open .bookmark-backdrop { position: absolute; z-index: 40; inset: 0; display: block; width: 100%; background: #0007; }
+  .bookmark-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .bookmark-heading { display: flex; align-items: center; gap: 6px; justify-content: space-between; margin-bottom: 10px; }
+  .bookmark-heading h2, .bookmark-actions { display: flex; align-items: center; gap: 5px; }
+  .bookmark-heading h2 { color: var(--muted); font-size: 12px; }
+  .bookmark-heading h2 span { color: var(--subtle); font-weight: 400; }
+  .bookmark-actions .icon-button { width: 26px; }
+  .bookmark-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 0; }
+  .bookmark-item { display: flex; align-items: center; gap: 3px; border: 1px solid transparent; border-radius: 5px; margin-bottom: 5px; }
+  .bookmark-item:hover { background: var(--hover); }
+  .bookmark-item.is-active { background: var(--blue-soft); border-color: var(--blue-line); }
+  .bookmark-select { display: grid; flex: 1; text-align: left; min-height: 55px; min-width: 0; padding: 9px 7px; gap: 7px; }
+  .bookmark-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .bookmark-meta { display: flex; justify-content: space-between; gap: 5px; color: var(--subtle); font-size: 10px; }
+  .bookmark-delete { width: 24px; flex: none; }
+  .bookmark-delete:hover { color: var(--danger); }
+  .bookmark-state, .bookmark-error { flex: none; padding: 7px 3px; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+  .bookmark-state { color: var(--muted); }
+  .bookmark-error { color: var(--danger); max-height: 90px; overflow: auto; }
+
+  #agent-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(360px, calc(100% - 38px)); z-index: 20; }
+  .chat-panel { display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line); }
+  .chat-header { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 40px; padding: 4px 10px; border-bottom: 1px solid var(--line); flex: none; }
+  .chat-heading, .chat-header-actions, .agent-select-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .agent-mark { color: var(--accent); }
+  .chat-title-group > p, .agent-description, .composer-notice, .agent-select-label { display: none; }
+  .agent-selection { padding: 8px 10px; border-bottom: 1px solid var(--line); flex: none; }
+  .agent-select-row { width: 100%; }
+  .agent-identity { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .agent-identity > svg { color: var(--accent); }
+  .agent-identity > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .agent-list-error { color: var(--danger); font-size: 12px; line-height: 1.6; margin-top: 6px; overflow-wrap: anywhere; }
+  .chat-messages { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+  .conversation-divider { text-align: center; color: var(--subtle); font-size: 10px; margin-bottom: 12px; }
+  .chat-message { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 15px; min-width: 0; }
+  .message-user { align-items: flex-end; }
+  .message-meta { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 10px; }
+  .message-meta time { color: var(--subtle); }
+  .message-bubble { max-width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; font-size: 12px; }
+  .message-user .message-bubble { background: var(--blue-soft); border-color: var(--blue-line); }
+  .message-failure, .diagram-warning { color: var(--danger); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .retry-boundary { margin-block: 5px; color: var(--muted); font-size: 11px; }
+  .text-button { color: var(--blue); display: inline-flex; align-items: center; gap: 5px; padding: 5px 0; }
+  .diagram-source { margin-top: 8px; color: var(--muted); font-size: 11px; }
+  .diagram-source summary { cursor: pointer; }
+  .diagram-source pre { max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 10px; }
+  .session-notice { padding: 7px; margin-bottom: 10px; border: 1px solid var(--warning-line); color: var(--warning); border-radius: 5px; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+  .chat-composer { flex: none; max-height: 55%; overflow: auto; border-top: 1px solid var(--line); padding: 10px; }
+  .composer-input { padding: 9px; border: 1px solid var(--control-line); background: var(--panel); border-radius: 6px; }
+  .composer-input:focus-within { border-color: var(--blue); }
+  .composer-input textarea { display: block; width: 100%; min-height: 72px; max-height: 180px; background: transparent; border: 0; outline: none; resize: none; padding: 0; font-size: 12px; line-height: 1.6; }
+  .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding-top: 6px; }
+  .character-count { font-size: 10px; color: var(--subtle); }
+  .send-button { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 5px; background: var(--blue-soft); color: var(--blue); flex: none; }
+  .send-button.is-stopping { color: var(--warning); background: var(--warning-soft); }
+  .composer-suggestions { display: grid; gap: 5px; margin-bottom: 9px; }
+  .composer-suggestion { display: flex; align-items: center; gap: 7px; text-align: left; min-width: 0; border: 1px solid var(--line); border-radius: 5px; padding: 8px; color: var(--muted); font-size: 11px; }
+  .composer-suggestion span { flex: 1; overflow-wrap: anywhere; }
+  .composer-suggestion:hover { color: var(--blue); background: var(--blue-soft); }
+  .run-progress { margin-bottom: 9px; font-size: 11px; color: var(--muted); }
+  .run-progress > summary { display: flex; gap: 5px; align-items: center; cursor: pointer; }
+  .run-duration { margin-left: auto; font-size: 10px; color: var(--subtle); display: flex; align-items: center; gap: 4px; flex: none; }
+  .run-stage-current { color: var(--warning); margin-block: 7px; overflow-wrap: anywhere; }
+  .run-stage-list { padding: 0; margin: 0; list-style: none; max-height: 120px; overflow: auto; }
+  .run-stage-list li { display: flex; align-items: center; gap: 5px; min-height: 25px; flex-wrap: wrap; }
+  .run-stage-list li > svg { color: var(--accent); }
+}
+@media (min-width: 1200px) {
+  .diagram-root.is-chat-open { --assistant-track: clamp(270px, var(--assistant-width), 520px); --assistant-gap: 6px; }
+  .diagram-root .workspace-divider.assistant-divider { display: flex; }
+  .diagram-root #agent-chat-panel { position: static; grid-column: 5; width: 100%; }
+}
+@media (min-width: 1500px) {
+  .diagram-root { --bookmark-track: clamp(160px, var(--bookmark-width), 320px); --bookmark-gap: 6px; }
+  .diagram-root .workspace-divider.bookmark-divider { display: flex; }
+  .diagram-root .bookmark-rail, .diagram-root .bookmark-mobile-close { display: none; }
+  .diagram-root .bookmark-sidebar-content { display: flex; }
+}
+@media (max-width: 760px) {
+  .diagram-root { --bookmark-track: 32px; }
+  .diagram-root #agent-chat-panel { width: calc(100% - 32px); }
+  .diagram-root.is-chat-open .diagram-area { visibility: hidden; pointer-events: none; }
+  .diagram-root .workspace-status { display: none; }
+  .diagram-root .workspace-header { padding-inline: 4px; }
+  .diagram-root .workspace-brand { gap: 3px; }
+  .diagram-root .workspace-brand h1 { font-size: 11px; }
+  .diagram-root .workspace-actions { gap: 0; }
+  .diagram-root .workspace-actions .icon-button { width: 26px; }
+  .diagram-root .workspace-actions .icon-button:has(small) { width: 34px; }
+  .diagram-root .chat-messages { padding: 8px; }
+  .diagram-root .chat-composer { padding: 7px; padding-bottom: max(7px, env(safe-area-inset-bottom)); }
+  .diagram-root .chat-header { padding-inline: 7px; }
+  .diagram-root .run-stage-list .run-duration { margin-left: 19px; }
+}

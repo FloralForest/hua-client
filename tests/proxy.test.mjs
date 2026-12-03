@@ -27,6 +27,12 @@ test("默认 AI 请求真实经过 Vite 代理，不再回退为 HTML；代理�
       response.end(`event: done\ndata: ${JSON.stringify({ event: "done", content: "代理对接成功" })}\n\n`);
       return;
     }
+    if (request.url === "/api/v1/chat_progress") {
+      if (request.headers.accept !== "application/x-ndjson") { response.writeHead(406); response.end(); return; }
+      response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8" });
+      response.end(JSON.stringify({ kind: "accepted" }) + "\n" + JSON.stringify({ kind: "result", content: "绘图代理成功" }) + "\n");
+      return;
+    }
     response.writeHead(404);
     response.end();
   });
@@ -37,7 +43,7 @@ test("默认 AI 请求真实经过 Vite 代理，不再回退为 HTML；代理�
     await new Promise((resolve) => backend.listen(0, "127.0.0.1", resolve));
     const target = `http://127.0.0.1:${backend.address().port}`;
     const config = await resolveConfig({ logLevel: "silent" }, "serve");
-    const routes = ["/api/v1/ssh", "/api/v1/query_ai_agent_config_list", "/api/v1/create_session", "/api/v1/chat_stream"];
+    const routes = ["/api/v1/ssh", "/api/v1/query_ai_agent_config_list", "/api/v1/create_session", "/api/v1/chat_stream", "/api/v1/chat_progress"];
     for (const route of routes) {
       const options = config.server.proxy[route];
       assert.equal(options?.target, "http://127.0.0.1:8092", `缺少生产代理配置 ${route}`);
@@ -78,6 +84,14 @@ test("默认 AI 请求真实经过 Vite 代理，不再回退为 HTML；代理�
     assert.equal(listing.body, undefined);
     assert.equal(listingUrl.searchParams.get("connectionId"), "proxy-connection");
     assert.equal(listingUrl.searchParams.get("path"), "/中 文's[*]?\\dir");
+    const drawing = await page.evaluate(async () => {
+      const { chatWithProgress } = await import("/src/diagram/api/agent.ts");
+      return chatWithProgress("http://127.0.0.1:8092", { agentId: "100004", userId: "drawing-user", sessionId: "drawing-session", message: "画流程图" }, () => {});
+    });
+    assert.equal(drawing.content, "绘图代理成功");
+    const flow = calls.find(({ path }) => path === routes[4]);
+    assert.deepEqual(Object.keys(flow.body).sort(), ["agentId", "userId", "sessionId", "message"].sort());
+    assert.equal(flow.body.agentId, "100004");
   } finally {
     await browser?.close();
     await vite?.close();
