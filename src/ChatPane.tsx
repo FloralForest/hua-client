@@ -7,8 +7,7 @@ import type { TerminalConnection } from "./TerminalPane";
 
 type Message = { id: string; role: "assistant" | "user"; label: string; time: string; text: string;
   tools?: ToolUpdate[]; steps?: number; duration?: number };
-type Props = { hidden: boolean; base: string; connection: TerminalConnection; blocked?: boolean;
-  onBusy: (busy: boolean) => void; onComplete: () => void };
+type Props = { hidden: boolean; base: string; connection: TerminalConnection; onComplete: () => void };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const MessageBody = lazy(() => import("./MessageBody").then((module) => ({ default: module.MessageBody })));
 const examples = ["如何检查 Linux 磁盘空间？", "SSH 连接超时怎么排查？"];
@@ -16,7 +15,7 @@ const phaseLabel = { session: "建立聊天会话", waiting: "等待智能体回
   tool_call: "工具处理中", tool_result: "已收到工具结果", thinking: "分析请求", responding: "生成回复中" } as const;
 type Phase = keyof typeof phaseLabel;
 
-export function ChatPane({ hidden, base, connection, blocked, onBusy, onComplete }: Props) {
+export function ChatPane({ hidden, base, connection, onComplete }: Props) {
   // 保持打开时的服务地址和真实终端一致，不能将旧服务的会话传到新服务。
   const terminalSessionId = connection.status === "running" && connection.mode === "server" && connection.base === base
     ? connection.sessionId : undefined;
@@ -40,8 +39,6 @@ export function ChatPane({ hidden, base, connection, blocked, onBusy, onComplete
   const input = useRef<HTMLTextAreaElement>(null);
   const selected = agents.find((agent) => agent.agentId === agentId);
 
-  useEffect(() => { onBusy(busy); }, [busy, onBusy]);
-  useEffect(() => () => onBusy(false), [onBusy]);
 
   function clearConversation() {
     flight.current?.abort();
@@ -113,7 +110,7 @@ export function ChatPane({ hidden, base, connection, blocked, onBusy, onComplete
 
   async function submit() {
     const text = draft.trim();
-    if (!text || !selected || status !== "ready" || flight.current || blocked) return;
+    if (!text || !selected || status !== "ready" || flight.current) return;
     const controller = new AbortController();
     flight.current = controller;
     user.current ||= `huassh-${crypto.randomUUID()}`;
@@ -266,9 +263,9 @@ export function ChatPane({ hidden, base, connection, blocked, onBusy, onComplete
             <span class="text-muted">{draft.length} / 4000</span>
             {busy
               ? <button type="button" class="send-button stop-button" title="停止等待" aria-label="停止等待" onClick={() => flight.current?.abort()}><Square size={14} /></button>
-              : <button type="submit" class="send-button" title={blocked ? "正在读取远程目录" : status === "loading" ? "正在加载智能体"
+              : <button type="submit" class="send-button" title={status === "loading" ? "正在加载智能体"
                 : status === "offline" ? "智能体列表加载失败" : !selected ? "没有可用智能体" : "发送消息"} aria-label="发送消息"
-                disabled={blocked || !draft.trim() || !selected || status !== "ready"}><Send size={16} /></button>}
+                disabled={!draft.trim() || !selected || status !== "ready"}><Send size={16} /></button>}
           </div>
         </form>
       </div>

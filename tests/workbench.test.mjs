@@ -138,7 +138,8 @@ async function open(options = {}) {
     const body = request.postDataJSON();
     const connectionId = endpoint.searchParams.get("connectionId");
     const sessionId = endpoint.searchParams.get("sessionId");
-    calls.push({ path, body, origin: endpoint.origin, method: request.method(), connectionId, sessionId });
+    calls.push({ path, body, origin: endpoint.origin, method: request.method(), connectionId, sessionId,
+      remotePath: endpoint.searchParams.get("path") });
     let data;
     if (path === "connection_list") data = [...managedProfiles.values()];
     else if (path === "get_connection") data = managedProfiles.get(connectionId);
@@ -193,20 +194,18 @@ async function open(options = {}) {
       assert.ok(terminalSessions.has(sessionId));
       if (options.failClose) return route.fulfill({ status: 200, headers, json: { code: "0001", info: "服务端未确认关闭。" } });
     }
-    else if (path === "exec") {
-      assert.ok(terminalSessions.has(body.sessionId));
-      const token = body.command.match(/__HUA_FILES_[a-f0-9]+__/)?.[0];
-      assert.ok(token, "目录必须使用带请求标识的只读协议");
-      const quotedPath = body.command.split("cd -- ")[1].split("; then")[0];
-      const requested = quotedPath.slice(1, -1).replaceAll("'\\''", "'");
-      const root = terminalSessions.get(body.sessionId) === "host-b" ? "/srv" : "/root";
+    else if (path === "files") {
+      assert.equal(request.method(), "GET");
+      assert.equal(managedProfiles.get(connectionId)?.status, 1);
+      const requested = endpoint.searchParams.get("path");
+      if (requested === "/denied") return route.fulfill({ status: 200, headers, json: { code: "0002", info: "没有权限读取该目录。" } });
+      const root = connectionId === "host-b" ? "/srv" : "/root";
       const path = requested === "." ? root : requested;
-      const entries = path.endsWith("/projects") ? [["f", "128", "README.md"]] : [
-        ["d", "4096", "projects"], ["f", "64", "部署记录.txt"], ["f", "12", "a b's.txt"],
+      const entries = path.endsWith("/projects") ? [{ name: "README.md", kind: "file", size: 128 }] : [
+        { name: "projects", kind: "directory", size: null }, { name: "部署记录.txt", kind: "file", size: 64 }, { name: "a b's.txt", kind: "file", size: 12 },
       ];
-      const payload = Buffer.from(["O", path, ...entries.flat(), ""].join("\0")).toString("base64");
       await delay(options.directoryDelay ?? 60);
-      data = { output: `${token}\r\n${payload}\r\n${token}_END` };
+      data = { path, parent: path === "/" ? null : path.slice(0, path.lastIndexOf("/")) || "/", entries, truncated: false };
     }
     else if (path === "query_ai_agent_config_list") {
       if (options.failAgentOnce && ++agentQueries === 1) return route.fulfill({ status: 200, headers,
@@ -743,11 +742,11 @@ test("文件目录导航和 SFTP 传输只走显式桌面命令", async () => {
     await page.locator(".transfer-history").getByText("notes.txt").waitFor();
     const calls = await page.evaluate(() => window.sshCalls);
     assert.deepEqual(calls.map(({ name, path }) => [name, path]), [
-      ["sftp_list", "."], ["sftp_list", "/home/tester/projects"], ["sftp_list", "/home/tester"],
+      ["sftp_list", "."], ["sftp_list", "/home/tester/projects"],
       ["sftp_download", "/home/tester"], ["sftp_upload", "/home/tester"], ["sftp_list", "/home/tester"],
     ]);
-    assert.deepEqual(calls[3].target, { host: "127.0.0.1", port: 22, username: "tester" });
-    assert.equal(calls[3].file, "报告.txt");
+    assert.deepEqual(calls[2].target, { host: "127.0.0.1", port: 22, username: "tester" });
+    assert.equal(calls[2].file, "报告.txt");
     assert.ok(app.calls.every(({ path }) => path === "query_ai_agent_config_list"));
   } finally { await app.close(); }
 });
@@ -796,7 +795,7 @@ test("SSE 后端异常保留已有输出，停止等待且不自动重发", asyn
   } finally { await app.close(); }
 });
 
-test("左侧目录复用真实服务端终端：自动读取、导航、筛选和路径输入", async () => {
+test("左侧目录复用 SSH 连接的独立 SFTP：自动读取、导航、筛选和路径输入", async () => {
   const app = await open({ managed: true, terminal: true });
   const { page, calls } = app;
   try {
@@ -807,9 +806,10 @@ test("左侧目录复用真实服务端终端：自动读取、导航、筛选�
     assert.equal(await page.getByLabel("远程目录路径").inputValue(), "/root");
     assert.equal(await page.locator("#right-sidebar .files-pane").count(), 0);
     assert.equal(calls.filter(({ path }) => path === "open").length, 1);
-    const first = calls.find(({ path }) => path === "exec");
-    assert.equal(first.body.sessionId, "pty-a");
-    assert.match(first.body.command, /cd -- '\.'/);
+    const first = calls.find(({ path }) => path === "files");
+    assert.equal(first.connectionId, "host-a");
+    assert.equal(first.remotePath, ".");
+    assert.equal(first.body, null);
     await page.getByRole("button", { name: "projects", exact: true }).click();
     await page.locator(".file-list").getByText("README.md", { exact: true }).waitFor();
     assert.equal(await page.getByLabel("远程目录路径").inputValue(), "/root/projects");
@@ -821,8 +821,8 @@ test("左侧目录复用真实服务端终端：自动读取、导航、筛选�
     await page.getByLabel("远程目录路径").press("Enter");
     await page.waitForFunction(() => document.querySelector('[aria-label="远程目录路径"]').value === "/var/log"
       && !document.querySelector('[aria-label="刷新目录"]').disabled);
-    assert.match(calls.filter(({ path }) => path === "exec").at(-1).body.command, /cd -- '\/var\/log'/);
-    assert.equal(calls.filter(({ path }) => path === "write").length, 0);
+    assert.equal(calls.filter(({ path }) => path === "files").at(-1).remotePath, "/var/log");
+    assert.equal(calls.filter(({ path }) => path === "write" || path === "exec").length, 0);
   } finally { await app.close(); }
 });
 
@@ -835,7 +835,7 @@ test("文件目录跟随操作中的 A，不被候选 B 或关闭后的旧请求
     await page.locator(".profile-row").getByText("测试终端 B", { exact: true }).click();
     await page.getByRole("tab", { name: "文件目录", exact: true }).click();
     await page.locator(".files-target").getByText("测试终端 A", { exact: true }).waitFor();
-    await waitForCall(calls, ({ path }) => path === "exec");
+    await waitForCall(calls, ({ path }) => path === "files");
     await closeProfile(page);
     await connectProfile(page);
     await page.getByRole("tab", { name: "文件目录", exact: true }).click();
@@ -848,7 +848,7 @@ test("文件目录跟随操作中的 A，不被候选 B 或关闭后的旧请求
   } finally { await app.close(); }
 });
 
-test("AI 等待期间不自动查目录，停止不冒充取消；显式查询期间暂停手动输入", async () => {
+test("独立 SFTP 读取与 AI、手动终端输入互不阻塞", async () => {
   const app = await open({ managed: true, terminal: true, streamChunks: true, directoryDelay: 500 });
   const { page, calls } = app;
   try {
@@ -859,51 +859,45 @@ test("AI 等待期间不自动查目录，停止不冒充取消；显式查询�
     await page.getByRole("button", { name: "发送消息" }).click();
     await page.locator(".message-assistant .message-text").getByText("第一段", { exact: true }).waitFor();
     await page.getByRole("tab", { name: "文件目录", exact: true }).click();
-    await delay(100);
-    assert.equal(calls.filter(({ path }) => path === "exec").length, 0);
-    await page.getByRole("button", { name: "停止等待" }).click();
-    await page.getByRole("alert").getByText("已停止等待。", { exact: true }).waitFor();
-    await delay(200);
-    assert.equal(calls.filter(({ path }) => path === "exec").length, 0);
-    await page.getByRole("button", { name: "刷新目录", exact: true }).click();
-    await waitForCall(calls, ({ path }) => path === "exec");
-    await page.getByLabel("AI 对话输入").fill("查询期间不提交");
-    assert.equal(await page.getByRole("button", { name: "发送消息" }).isDisabled(), true);
+    await waitForCall(calls, ({ path }) => path === "files");
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.type("pwd");
-    assert.equal(calls.filter(({ path }) => path === "write").length, 0);
+    await waitForCall(calls, ({ path }) => path === "write");
+    assert.equal(await page.locator(".terminal-operation").count(), 0);
+    await page.getByRole("button", { name: "停止等待" }).click();
+    await page.getByRole("alert").getByText("已停止等待。", { exact: true }).waitFor();
     await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "刷新目录", exact: true }).click();
+    await page.getByLabel("AI 对话输入").fill("目录读取时也能发送");
     assert.equal(await page.getByRole("button", { name: "发送消息" }).isEnabled(), true);
+    await page.getByRole("button", { name: "发送消息" }).click();
+    await page.locator(".message-user").getByText("目录读取时也能发送", { exact: true }).waitFor();
+    assert.equal(calls.filter(({ path }) => path === "exec").length, 0);
   } finally { await app.close(); }
 });
 
-test("目录协议保留中文、空格和换行文件名，兼容窄 PTY 折行并拒绝坏数据", async () => {
+test("SFTP 目录仅保留必要字段，特殊文件名按原文保留并拒绝坏数据", async () => {
   const app = await open();
   try {
     const result = await app.page.evaluate(async () => {
-      const { parseDirectory, directoryCommand, shellQuote } = await import("/src/remoteDirectory.ts");
-      const token = "__HUA_FILES_test__";
-      const values = ["O", "/目录", "d", "4096", "项目 A", "f", "12", "第一行\n第二行.txt", "f", "20", "a b's.txt", ""];
-      const encode = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-      const payload = encode(values.join("\0"));
-      const wrap = (text) => text.match(/.{1,7}/g).join("\r\n");
-      const directory = parseDirectory(`echo ignored\r\n${wrap(token)}\r\n${wrap(payload)}\r\n${wrap(token + "_END")}`, token);
+      const { parseRemoteDirectory } = await import("/src/remoteDirectory.ts");
+      const valid = { path: "/目录", parent: "/", entries: [
+        { name: "项目 A", kind: "directory", size: null, password: "never-store" },
+        { name: "第一行\n第二行.txt", kind: "file", size: 12 }, { name: "a b's.txt", kind: "file", size: 20 },
+      ], truncated: false, privateKey: "never-store" };
       const rejected = [];
-      for (const output of ["invalid", `${token}\nnot-base64!\n${token}_END`, `${token}\n${encode("E\0")}\n${token}_END`]) {
-        try { parseDirectory(output, token); rejected.push(false); } catch { rejected.push(true); }
+      for (const data of [null, {}, { ...valid, path: "relative" }, { ...valid, entries: [{ name: "../bad", kind: "file", size: 1 }] },
+        { ...valid, entries: [{ name: "bad\0name", kind: "file", size: 1 }] }, { ...valid, entries: Array(1001).fill(valid.entries[0]) },
+        { ...valid, entries: [{ name: "a", kind: "file", size: -1 }] }]) {
+        try { parseRemoteDirectory(data); rejected.push(false); } catch { rejected.push(true); }
       }
-      let nullRejected = false;
-      try { shellQuote("bad\0path"); } catch { nullRejected = true; }
-      const input = "/tmp/a'; touch /tmp/should-not-run; echo '";
-      return { directory, rejected, nullRejected, quoted: shellQuote(input), command: directoryCommand(input, token) };
+      return { directory: parseRemoteDirectory(valid), rejected };
     });
     assert.equal(result.directory.path, "/目录");
     assert.equal(result.directory.parent, "/");
     assert.deepEqual(result.directory.entries.map(({ name }) => name).sort(), ["项目 A", "第一行\n第二行.txt", "a b's.txt"].sort());
-    assert.deepEqual(result.rejected, [true, true, true]);
-    assert.equal(result.nullRejected, true);
-    assert.ok(result.command.includes("cd -- " + result.quoted + "; then"));
-    assert.equal(result.quoted, "'/tmp/a'\\''; touch /tmp/should-not-run; echo '\\'''" );
+    assert.equal(result.rejected.every(Boolean), true);
+    assert.equal(JSON.stringify(result.directory).includes("never-store"), false);
   } finally { await app.close(); }
 });
 
@@ -1079,7 +1073,7 @@ test("从 A 行连接切换到 B：先关闭旧 Shell，再建立 B，并更新�
     await page.getByRole("tab", { name: "文件目录", exact: true }).click();
     await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).waitFor();
     assert.equal(await page.getByLabel("远程目录路径").inputValue(), "/srv");
-    assert.equal(calls.find(({ path }) => path === "exec").body.sessionId, "pty-b");
+    assert.equal(calls.find(({ path }) => path === "files").connectionId, "host-b");
     await page.getByLabel("AI 对话输入").fill("检查 B");
     await page.getByRole("button", { name: "发送消息" }).click();
     await page.locator(".message-assistant").waitFor();
@@ -1318,5 +1312,111 @@ test("无法解析、数组及未知嵌套工具参数不回退为原始 JSON，
     assert.equal(await page.locator(".tool-description, .tool-detail").count(), 0);
     assert.equal(await page.locator(".tool-item[data-status='error']").count(), 1);
     assert.match(await page.locator(".markdown-body").textContent(), /我先检查容器运行环境/);
+  } finally { await app.close(); }
+});
+
+test("目录意图预取去重，进入子目录与返回上级命中缓存，刷新强制重新读取", async () => {
+  const app = await open({ managed: true, terminal: true, directoryDelay: 400 });
+  const { page, calls } = app;
+  try {
+    await connectProfile(page, "测试终端 A");
+    await page.locator(".xterm-rows").getByText("ready$").waitFor();
+    await page.getByRole("tab", { name: "文件目录", exact: true }).click();
+    await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).waitFor();
+    const folder = page.getByRole("button", { name: "projects", exact: true });
+    await folder.hover();
+    await waitForCall(calls, ({ path, remotePath }) => path === "files" && remotePath === "/root/projects");
+    await delay(500);
+    await folder.click();
+    await page.locator(".file-list").getByText("README.md", { exact: true }).waitFor({ timeout: 250 });
+    assert.equal(calls.filter(({ path, remotePath }) => path === "files" && remotePath === "/root/projects").length, 1);
+    await page.getByRole("button", { name: "上一级", exact: true }).click();
+    await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).waitFor({ timeout: 250 });
+    assert.equal(calls.filter(({ path }) => path === "files").length, 2);
+    await page.getByRole("button", { name: "刷新目录", exact: true }).click();
+    await page.locator(".files-feedback[role='status']").waitFor({ state: "hidden" });
+    assert.equal(calls.filter(({ path }) => path === "files").length, 3);
+    assert.equal(calls.filter(({ path }) => path === "files").at(-1).remotePath, "/root");
+    assert.equal(calls.filter(({ path }) => path === "exec" || path === "write").length, 0);
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("README.md")), false);
+  } finally { await app.close(); }
+});
+
+test("目录读取失败保留原目录，路径特殊字符不作为命令执行，主目录入口不冒充 Shell cwd", async () => {
+  const app = await open({ managed: true, terminal: true });
+  const { page, calls } = app;
+  try {
+    await connectProfile(page, "测试终端 A");
+    await page.locator(".xterm-rows").getByText("ready$").waitFor();
+    await page.getByRole("tab", { name: "文件目录", exact: true }).click();
+    await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).waitFor();
+    const path = page.getByLabel("远程目录路径");
+    await path.fill("/denied");
+    await path.press("Enter");
+    await page.getByRole("alert").getByText("没有权限读取该目录。", { exact: true }).waitFor();
+    assert.equal(await page.locator(".file-list").getByText("部署记录.txt", { exact: true }).isVisible(), true);
+    const literal = "/目录/a b's[*]?\\name; echo test ";
+    await path.fill(literal);
+    await path.press("Enter");
+    await page.locator(".files-feedback[role='status']").waitFor({ state: "hidden" });
+    assert.equal(calls.filter(({ path }) => path === "files").at(-1).remotePath, literal);
+    assert.equal(calls.filter(({ path }) => path === "exec" || path === "write").length, 0);
+    assert.equal(await page.getByRole("button", { name: "定位终端目录", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "用户主目录", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="远程目录路径"]').value === "/root");
+  } finally { await app.close(); }
+});
+
+test("目录缓存有上限和过期时间，刷新、失败、失效中的请求不会污染新一代缓存", async () => {
+  const app = await open();
+  try {
+    const result = await app.page.evaluate(async () => {
+      const { DirectoryCache } = await import("/src/remoteDirectory.ts");
+      const originalNow = Date.now;
+      let now = 1000;
+      Date.now = () => now;
+      try {
+        let reads = 0;
+        const directory = (path) => ({ path, parent: "/", entries: [], truncated: false });
+        const cache = new DirectoryCache(async (path) => { reads++; return { ...directory(path === "." ? "/root" : path),
+          entries: [{ name: "version-" + reads, kind: "file", size: 0 }] }; }, 100);
+        await cache.load(".");
+        await cache.load("/root");
+        const cached = reads;
+        now += 101;
+        await cache.load("/root");
+        const expired = reads;
+        await cache.load("/root", true);
+        const forced = reads;
+        const homeVersion = (await cache.load(".")).entries[0].name;
+        cache.clear();
+        await cache.load("/root");
+        const invalidated = reads;
+        for (let index = 0; index < 45; index++) await cache.load("/dir-" + index);
+        const beforeEvicted = reads;
+        await cache.load("/root");
+        const evicted = reads === beforeEvicted + 1;
+        let attempts = 0;
+        const errors = new DirectoryCache(async () => { if (++attempts === 1) throw new Error("failure"); return directory("/ok"); });
+        await errors.load("/ok").catch(() => {});
+        await errors.load("/ok");
+        const resolvers = [];
+        let flights = 0;
+        const pending = new DirectoryCache(() => { flights++; return new Promise((resolve) => resolvers.push(resolve)); });
+        const first = pending.load("/a");
+        const duplicate = pending.load("/a");
+        const deduped = first === duplicate && flights === 1;
+        pending.clear();
+        const second = pending.load("/a");
+        resolvers[0](directory("/old"));
+        await first;
+        resolvers[1](directory("/new"));
+        await second;
+        const latest = await pending.load("/a");
+        return { cached, expired, forced, homeVersion, invalidated, evicted, attempts, deduped, latest: latest.path, flights };
+      } finally { Date.now = originalNow; }
+    });
+    assert.deepEqual(result, { cached: 1, expired: 2, forced: 3, homeVersion: "version-3", invalidated: 4,
+      evicted: true, attempts: 2, deduped: true, latest: "/new", flights: 2 });
   } finally { await app.close(); }
 });

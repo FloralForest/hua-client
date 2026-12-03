@@ -1,18 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowDownToLine, ArrowUp, ArrowUpToLine, Crosshair, File, Folder, FolderOpen, Link2, LoaderCircle, RefreshCw, Search } from "lucide-preact";
+import { ArrowDownToLine, ArrowUp, ArrowUpToLine, Home, File, Folder, FolderOpen, Link2, LoaderCircle, RefreshCw, Search } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { errorMessage } from "./connectionStore";
-import { readRemoteDirectory, type RemoteDirectory } from "./remoteDirectory";
+import { DirectoryCache, readRemoteDirectory, type RemoteDirectory } from "./remoteDirectory";
 import type { TerminalConnection } from "./TerminalPane";
 import type { SshProfile } from "./workspace";
 
 type Transfer = { name: string; bytes: number; direction: "up" | "down" };
 type Props = { profile?: SshProfile; connection: TerminalConnection; source: "server" | "local";
-  visible: boolean; blocked: boolean; revision: number; completedRevision: number; onBusy: (busy: boolean) => void };
+  visible: boolean; revision: number };
 const formatBytes = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2
   ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 
-export function RemoteFiles({ profile, connection, source, visible, blocked, revision, completedRevision, onBusy }: Props) {
+export function RemoteFiles({ profile, connection, source, visible, revision }: Props) {
   const [directory, setDirectory] = useState<RemoteDirectory>();
   const [history, setHistory] = useState<Transfer[]>([]);
   const [busy, setBusy] = useState("");
@@ -21,62 +21,64 @@ export function RemoteFiles({ profile, connection, source, visible, blocked, rev
   const [filter, setFilter] = useState("");
   const pending = useRef(false);
   const refreshed = useRef(0);
-  const wasBlocked = useRef(false);
-  const deferredAfter = useRef<number>();
+  const invalidated = useRef(revision);
+  const warmTimer = useRef<number>();
   const life = useRef(new AbortController());
   const desktop = isTauri() && source === "local";
   const bound = source === "server" && connection.mode === "server" && connection.status === "running"
     && !!connection.sessionId && !!connection.base;
   const target = profile && { host: profile.host, username: profile.username, port: profile.port };
-  const canRead = !!target && (desktop || bound) && !blocked && !connection.inputPending;
+  const canRead = !!target && (desktop || bound);
+  const cache = useRef<DirectoryCache>();
+  cache.current ??= new DirectoryCache((next) => desktop ? invoke<RemoteDirectory>("sftp_list", { target, path: next })
+    : readRemoteDirectory(connection.base!, profile!.id, next, life.current.signal));
 
-  useEffect(() => () => { life.current.abort(); onBusy(false); }, [onBusy]);
+  useEffect(() => () => { life.current.abort(); window.clearTimeout(warmTimer.current); cache.current?.clear(); }, []);
+  useEffect(() => { if (!visible) window.clearTimeout(warmTimer.current); }, [visible]);
 
   async function run(label: string, work: () => Promise<void>) {
     if (pending.current || !canRead) return;
     pending.current = true;
     setBusy(label);
     setError("");
-    if (bound) onBusy(true);
     try { await work(); }
     catch (cause) { if (!life.current.signal.aborted) setError(typeof cause === "string" ? cause : errorMessage(cause)); }
     finally {
       pending.current = false;
-      if (!life.current.signal.aborted) { setBusy(""); onBusy(false); }
+      if (!life.current.signal.aborted) setBusy("");
     }
   }
 
-  async function list(next: string) {
-    return desktop ? invoke<RemoteDirectory>("sftp_list", { target, path: next })
-      : readRemoteDirectory(connection.base!, connection.sessionId!, next, life.current.signal);
-  }
+  const list = (next: string, force = false) => cache.current!.load(next, force);
 
-  const read = (next: string) => run("读取目录", async () => {
-    const result = await list(next);
+  const read = (next: string, force = false) => run("读取目录", async () => {
+    window.clearTimeout(warmTimer.current);
+    const result = await list(next, force);
     if (life.current.signal.aborted) return;
     setDirectory(result);
     refreshed.current = revision;
-    deferredAfter.current = undefined;
     setPath(result.path);
     setFilter("");
   });
 
   useEffect(() => {
-    // 停止等待不代表后端任务取消；只有收到完成事件或用户手动刷新后才恢复自动查询。
-    if (blocked && !wasBlocked.current) deferredAfter.current = completedRevision;
-    wasBlocked.current = blocked;
-    // 只在目录视图打开且 Shell 空闲时读取，后台普通聊天不会偷偷触发 SSH 命令。
-    if (visible && canRead && !directory && !error
-      && (deferredAfter.current === undefined || completedRevision > deferredAfter.current)) void read(".");
-  }, [visible, canRead, directory, error, blocked, completedRevision]);
+    // 独立 SFTP 通道不占 Shell；用户输入和 AI 执行期间也可读取，隐藏目录视图时不主动查询。
+    if (visible && canRead && !directory && !error) void read(".");
+  }, [visible, canRead, directory, error]);
 
   useEffect(() => {
-    if (visible && canRead && directory && revision > refreshed.current
-      && (deferredAfter.current === undefined || completedRevision > deferredAfter.current)) {
+    if (revision !== invalidated.current) { cache.current!.clear(); invalidated.current = revision; }
+    if (visible && canRead && directory && !busy && revision > refreshed.current) {
       refreshed.current = revision;
-      void read(directory.path);
+      void read(directory.path, true);
     }
-  }, [revision, completedRevision, visible, canRead, directory]);
+  }, [revision, visible, canRead, directory, busy]);
+
+  const cancelWarm = () => window.clearTimeout(warmTimer.current);
+  const warm = (next: string) => {
+    cancelWarm();
+    if (canRead && !busy) warmTimer.current = window.setTimeout(() => cache.current?.prefetch(next), 120);
+  };
 
   const upload = () => {
     if (!directory) return;
@@ -84,7 +86,8 @@ export function RemoteFiles({ profile, connection, source, visible, blocked, rev
       const result = await invoke<Omit<Transfer, "direction"> | null>("sftp_upload", { target, path: directory.path });
       if (!result || life.current.signal.aborted) return;
       setHistory((items) => [{ ...result, direction: "up" as const }, ...items].slice(0, 30));
-      setDirectory(await list(directory.path));
+      cache.current!.clear();
+      setDirectory(await list(directory.path, true));
     });
   };
   const download = (name: string) => {
@@ -102,13 +105,13 @@ export function RemoteFiles({ profile, connection, source, visible, blocked, rev
       </span>
       <div class="heading-tools">
         {desktop && <button class="icon-button" aria-label="上传文件" title="上传文件" disabled={!directory || !!busy} onClick={upload}><ArrowUpToLine size={15} /></button>}
-        <button class="icon-button" aria-label="定位终端目录" title="定位终端当前目录" disabled={!canRead || !!busy}
-          onClick={() => void read(".")}><Crosshair size={15} /></button>
+        <button class="icon-button" aria-label="用户主目录" title="用户主目录" disabled={!canRead || !!busy}
+          onClick={() => void read(".")}><Home size={15} /></button>
         <button class="icon-button" aria-label="刷新目录" title="刷新目录" disabled={!canRead || !!busy}
-          onClick={() => void read(directory?.path ?? ".")}><RefreshCw size={15} class={busy ? "spin" : ""} /></button>
+          onClick={() => void read(directory?.path ?? ".", true)}><RefreshCw size={15} class={busy ? "spin" : ""} /></button>
       </div>
     </header>
-    <form class="files-path" onSubmit={(event) => { event.preventDefault(); if (path.trim()) void read(path.trim()); }}>
+    <form class="files-path" onSubmit={(event) => { event.preventDefault(); if (path) void read(path); }}>
       <button type="button" class="icon-button" title="上一级" aria-label="上一级" disabled={!directory?.parent || !!busy || !canRead}
         onClick={() => directory?.parent && void read(directory.parent)}><ArrowUp size={15} /></button>
       <input aria-label="远程目录路径" placeholder="/" value={path} disabled={!canRead || !!busy}
@@ -118,10 +121,12 @@ export function RemoteFiles({ profile, connection, source, visible, blocked, rev
       value={filter} onInput={(event) => setFilter(event.currentTarget.value)} /></label>}
     {!directory ? <div class="files-empty"><FolderOpen size={30} />
       <p>{busy ? "读取目录中…" : !profile ? "未选择服务器" : !desktop && !bound ? "终端尚未打开"
-        : blocked || connection.inputPending ? "终端正在使用中" : error ? "目录读取失败" : "远程文件"}</p>
+        : error ? "目录读取失败" : "远程文件"}</p>
     </div> : <div class="file-list">
       {directory.entries.filter((entry) => entry.name.toLowerCase().includes(filter.trim().toLowerCase())).map((entry) => <div class="file-row" key={entry.name}>
         {entry.kind === "directory" ? <button class="file-name" type="button" title={entry.name} disabled={!!busy || !canRead}
+          onMouseEnter={() => warm(`${directory.path.replace(/\/$/, "")}/${entry.name}`)} onMouseLeave={cancelWarm}
+          onFocus={() => warm(`${directory.path.replace(/\/$/, "")}/${entry.name}`)} onBlur={cancelWarm}
           onClick={() => void read(`${directory.path.replace(/\/$/, "")}/${entry.name}`)}><Folder size={16} /><span>{entry.name}</span></button>
           : <span class="file-name" title={entry.name}><File size={16} /><span>{entry.name}</span></span>}
         {entry.kind === "file" && entry.size !== null && <small>{formatBytes(entry.size)}</small>}
@@ -140,6 +145,6 @@ export function RemoteFiles({ profile, connection, source, visible, blocked, rev
     </div>}
     {busy && <p class="files-feedback" role="status"><LoaderCircle size={14} class="spin" />{busy}…</p>}
     {error && <div class="files-feedback files-error" role="alert">{error}</div>}
-    <footer class="files-summary">{directory ? `${directory.entries.length} 项` : ""}<span>{desktop ? "SFTP" : "SSH"}</span></footer>
+    <footer class="files-summary">{directory ? `${directory.entries.length} 项` : ""}<span>SFTP</span></footer>
   </section>;
 }

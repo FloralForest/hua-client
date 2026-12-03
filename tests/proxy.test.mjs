@@ -19,6 +19,7 @@ test("默认 AI 请求真实经过 Vite 代理，不再回退为 HTML；代理�
       response.end(JSON.stringify({ code: "0000", data }));
     };
     if (request.url === "/api/v1/ssh/connection_list") return json([]);
+    if (request.url.startsWith("/api/v1/ssh/files?")) return json({ path: "/远程目录", parent: "/", entries: [], truncated: false });
     if (request.url === "/api/v1/query_ai_agent_config_list") return json([{ agentId: "proxy-agent", agentName: "代理测试智能体" }]);
     if (request.url === "/api/v1/create_session") return json({ sessionId: "proxy-session" });
     if (request.url === "/api/v1/chat_stream") {
@@ -65,6 +66,18 @@ test("默认 AI 请求真实经过 Vite 代理，不再回退为 HTML；代理�
     assert.equal(chat.body.sessionId, "proxy-session");
     assert.equal(chat.body.message, "验证真实代理");
     assert.equal(calls.filter(({ path }) => path === routes[3]).length, 1);
+    // 目录也走真实代理，特殊路径只作为查询参数传递，不携带终端命令或认证凭据。
+    const directory = await page.evaluate(async () => {
+      const { readRemoteDirectory } = await import("/src/remoteDirectory.ts");
+      return readRemoteDirectory("http://127.0.0.1:8092", "proxy-connection", "/中 文's[*]?\\dir", new AbortController().signal);
+    });
+    assert.equal(directory.path, "/远程目录");
+    const listing = calls.find(({ path }) => path.startsWith("/api/v1/ssh/files?"));
+    const listingUrl = new URL(listing.path, target);
+    assert.equal(listing.method, "GET");
+    assert.equal(listing.body, undefined);
+    assert.equal(listingUrl.searchParams.get("connectionId"), "proxy-connection");
+    assert.equal(listingUrl.searchParams.get("path"), "/中 文's[*]?\\dir");
   } finally {
     await browser?.close();
     await vite?.close();

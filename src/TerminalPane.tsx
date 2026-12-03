@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { LoaderCircle, SquareTerminal, Trash2, X } from "lucide-preact";
+import { SquareTerminal, Trash2, X } from "lucide-preact";
 import type { Ref } from "preact";
 import { useEffect, useImperativeHandle, useRef, useState } from "preact/hooks";
 import { openTerminal, closeTerminal, type TerminalSize } from "./api/sshTerminal";
@@ -37,11 +37,10 @@ type Props = {
   server?: { base: string; connected: boolean };
   controller: Ref<TerminalController>;
   theme: ITheme;
-  locked?: boolean;
   onConnection: (connection: TerminalConnection) => void;
 };
 
-export function TerminalPane({ hidden, profile, server, controller, theme, locked = false, onConnection }: Props) {
+export function TerminalPane({ hidden, profile, server, controller, theme, onConnection }: Props) {
   const surface = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const current = useRef<Transport | null>(null);
@@ -54,8 +53,6 @@ export function TerminalPane({ hidden, profile, server, controller, theme, locke
   const [commandRevision, setCommandRevision] = useState(0);
   const awaitingPrompt = useRef(false);
   const outputTail = useRef("");
-  const lockedRef = useRef(locked);
-  lockedRef.current = locked;
   const desktop = isTauri();
   const active = status !== "idle";
   const target = active ? lastProfile : profile;
@@ -87,13 +84,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, locke
       base: current.current?.base, inputPending, commandRevision });
   }, [status, active, lastProfile, mode, onConnection, inputPending, commandRevision]);
 
-  useEffect(() => {
-    if (terminal.current) terminal.current.options.disableStdin = locked || !inputEnabled.current;
-  }, [locked]);
-
   function presentOutput(text: string) {
-    // 目录元数据由 exec 响应消费，不把 Base64 查询协议刷到用户的终端屏幕。
-    if (lockedRef.current) return;
     terminal.current?.write(text);
     outputTail.current = (outputTail.current + text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").slice(-512);
     if (awaitingPrompt.current && /(?:^|[\r\n])[^\r\n]{0,200}[#$>%❯] ?$/.test(outputTail.current)) {
@@ -140,7 +131,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, locke
     observer.observe(host);
     const input = term.onData((data) => {
       const session = current.current;
-      if (!session?.write || !inputEnabled.current || lockedRef.current) return;
+      if (!session?.write || !inputEnabled.current) return;
       setInputPending(true);
       if (/[\r\n\x03\x04]/.test(data)) awaitingPrompt.current = true;
       if (session.mode === "server" && session.queued + data.length > 65_536) {
@@ -326,7 +317,6 @@ export function TerminalPane({ hidden, profile, server, controller, theme, locke
             <p>{server?.connected ? "终端未打开" : server || desktop ? "SSH 未连接" : "本机 SSH 需要桌面客户端"}</p>
           </div>
         )}
-        {locked && <div class="terminal-operation" role="status"><LoaderCircle size={14} class="spin" />读取远程目录中</div>}
         {error && <div class="terminal-error" role="alert">{error}<button class="icon-button" title="关闭提示" aria-label="关闭提示" onClick={() => setError("")}><X size={15} /></button></div>}
       </div>
     </section>

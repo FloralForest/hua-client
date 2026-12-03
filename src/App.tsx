@@ -49,8 +49,6 @@ export default function App() {
   const terminalController = useRef<TerminalController>(null);
   const terminalAction = useRef(false);
   const [terminalActionId, setTerminalActionId] = useState<string>();
-  const [chatBusy, setChatBusy] = useState(false);
-  const [fileBusy, setFileBusy] = useState(false);
   const [filesRevision, setFilesRevision] = useState(0);
   const theme = useThemeStore();
   const modal = useRef<HTMLDialogElement>(null);
@@ -273,15 +271,14 @@ export default function App() {
           : open({ kind: "edit", profile })}
         onDelete={(profile) => open({ kind: "delete", profile, managed: source === "server" })}>
         <RemoteFiles key={filesKey} profile={currentTarget} connection={connection} source={filesSource}
-          visible={left && sidebarView === "files"} blocked={chatBusy} onBusy={setFileBusy}
-          completedRevision={filesRevision}
+          visible={left && sidebarView === "files"}
           revision={filesRevision + (connection.commandRevision ?? 0)} />
       </LeftSidebar>
       {leftDivider && <div class="divider-left"><PanelDivider label={terminal ? "调整左侧栏宽度" : "调整两侧栏宽度"}
         controls="left-sidebar" direction={1} value={leftPx} min={minLeft}
         max={Math.min(440, sideBudget - (right ? (terminal ? rightPx : minRight) : 0))}
         onResize={setLeftWidth} /></div>}
-      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} locked={fileBusy}
+      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection}
         controller={terminalController}
         server={source === "server" ? {
           base: agentUrl,
@@ -291,8 +288,8 @@ export default function App() {
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}
       <aside id="right-sidebar" class="tools-pane" aria-label="工具区" hidden={!right}>
-        <ChatPane hidden={false} base={agentUrl} connection={connection} blocked={fileBusy}
-          onBusy={setChatBusy} onComplete={() => setFilesRevision((value) => value + 1)} />
+        <ChatPane hidden={false} base={agentUrl} connection={connection}
+          onComplete={() => setFilesRevision((value) => value + 1)} />
       </aside>
 
       <footer class="statusbar">
