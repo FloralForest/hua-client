@@ -14,9 +14,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 type Options = { body?: unknown; query?: Record<string, string>; signal?: AbortSignal; timeout?: number; keepalive?: boolean };
 
+export const apiOrigin = (base: string) => import.meta.env.DEV && base === defaultAgentUrl ? "" : base;
+
 export async function request(base: string, method: "GET" | "POST", path: string, options: Options = {}): Promise<unknown> {
   // 只代理开发态默认地址；自定义地址和打包后的客户端直接连接所配置的服务。
-  const origin = import.meta.env.DEV && base === defaultAgentUrl ? "" : base;
+  const origin = apiOrigin(base);
   const query = options.query ? "?" + new URLSearchParams(options.query) : "";
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -54,7 +56,7 @@ export async function request(base: string, method: "GET" | "POST", path: string
     if (cause instanceof RequestError || options.signal?.aborted) throw cause;
     if (timedOut) throw new RequestError("timeout", method === "POST"
       ? "请求超时，服务端可能已执行。请刷新确认后再重试。" : "查询超时，请重试。");
-    throw new RequestError("network", "无法连接 SSH 服务，请检查服务地址、网络和跨域配置。");
+    throw new RequestError("network", "无法连接后端服务，请检查服务地址、网络和跨域配置。");
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", cancel);

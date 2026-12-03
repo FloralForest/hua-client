@@ -1,20 +1,22 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { Cable, LayoutPanelLeft, MessageSquare, Monitor, Moon, PanelLeft, Plus, Settings, SquareTerminal, Sun, X } from "lucide-preact";
+import { Monitor, Moon, PanelLeft, PanelRight, Settings, SquareTerminal, Sun, X } from "lucide-preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ActivityBar, type SidebarView } from "./ActivityBar";
 import { ChatPane } from "./ChatPane";
 import { ConnectionStatus, getConnectionList, type ManagedProfile } from "./api/sshConnection";
 import { errorMessage, useConnectionStore } from "./connectionStore";
-import { LeftSidebar, sidebarViews, type SidebarView } from "./LeftSidebar";
+import { LeftSidebar } from "./LeftSidebar";
+import { RemoteFiles } from "./RemoteFiles";
 import { PanelDivider } from "./PanelDivider";
 import { SSHConnectionModal } from "./SSHConnectionModal";
-import { TerminalPane, type TerminalConnection } from "./TerminalPane";
+import { TerminalPane, type TerminalConnection, type TerminalController } from "./TerminalPane";
 import { useThemeStore } from "./themeStore";
 import { agentUrlKey, normalizeAgentUrl, readAgentUrl, readProfiles, saveProfiles, validProfile, type SshProfile } from "./workspace";
 import "./App.css";
 
 type Panel = "sidebar" | "terminal" | "chat";
-const railWidth = 44;
 const dividerWidth = 5;
+const activityWidth = 44;
 const narrowWidth = 820;
 const minLeft = 185;
 const minRight = 248;
@@ -31,10 +33,10 @@ export default function App() {
   });
   const [selectedId, setSelectedId] = useState("");
   const [sidebarView, setSidebarView] = useState<SidebarView>("servers");
-  const [panels, setPanels] = useState({ activity: true, sidebar: true, terminal: true, chat: true });
+  const [panels, setPanels] = useState({ sidebar: true, terminal: true, chat: true });
   const [focus, setFocus] = useState<Panel>("terminal");
   const [leftWidth, setLeftWidth] = useState(232);
-  const [rightWidth, setRightWidth] = useState(328);
+  const [rightWidth, setRightWidth] = useState(370);
   const [viewport, setViewport] = useState(window.innerWidth);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [formError, setFormError] = useState("");
@@ -44,6 +46,12 @@ export default function App() {
   const [probe, setProbe] = useState<{ pending: boolean; success?: boolean; text: string }>();
   const probeRequest = useRef<AbortController>();
   const [connection, setConnection] = useState<TerminalConnection>({ status: "idle" });
+  const terminalController = useRef<TerminalController>(null);
+  const terminalAction = useRef(false);
+  const [terminalActionId, setTerminalActionId] = useState<string>();
+  const [chatBusy, setChatBusy] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [filesRevision, setFilesRevision] = useState(0);
   const theme = useThemeStore();
   const modal = useRef<HTMLDialogElement>(null);
   const profiles = source === "server" ? server.profiles : localProfiles;
@@ -64,14 +72,14 @@ export default function App() {
   const terminal = shown("terminal");
   const leftDivider = !narrow && left && (terminal || right);
   const rightDivider = !narrow && terminal && right;
-  const available = viewport - (panels.activity ? railWidth : 0) - dividerWidth * (Number(leftDivider) + Number(rightDivider));
+  const available = viewport - activityWidth - dividerWidth * (Number(leftDivider) + Number(rightDivider));
   // When a window shrinks, keep the terminal and both controls usable without losing the requested widths.
   const sideBudget = available - (terminal ? minTerminal : 0);
   const leftPx = clamp(leftWidth, minLeft, Math.min(440, sideBudget - (right ? minRight : 0)));
   const rightPx = clamp(rightWidth, minRight, Math.min(560, sideBudget - (left ? leftPx : 0)));
   const layoutStyle = {
     ...theme.style,
-    "--activity-width": panels.activity ? `${railWidth}px` : "0px",
+    "--activity-width": `${activityWidth}px`,
     "--left-width": !left ? "0px" : terminal || right ? `${leftPx}px` : "minmax(0, 1fr)",
     "--terminal-width": terminal || !(left || right) ? "minmax(0, 1fr)" : "0px",
     "--right-width": !right ? "0px" : terminal ? `${rightPx}px` : "minmax(0, 1fr)",
@@ -80,12 +88,13 @@ export default function App() {
   };
 
   function toggle(panel: keyof typeof panels) {
-    const next = panel === "activity" ? !panels.activity : !shown(panel);
+    const next = !shown(panel);
     setPanels((state) => ({ ...state, [panel]: next }));
-    if (next && panel !== "activity") setFocus(panel);
+    if (next) setFocus(panel);
   }
 
-  function openSidebar(view: SidebarView) {
+  function selectSidebar(view: SidebarView) {
+    // 竖栏始终独立保留；点击功能时恢复内容侧栏，窄屏下也能直接切换到对应面板。
     setSidebarView(view);
     setPanels((state) => ({ ...state, sidebar: true }));
     setFocus("sidebar");
@@ -106,6 +115,35 @@ export default function App() {
   function addConnection() {
     if (source === "server" && (server.pending || server.loading)) return;
     open({ kind: source === "server" ? "managed" : "edit" });
+  }
+
+  async function toggleTerminal(profile: SshProfile) {
+    if (terminalAction.current || !terminalController.current) return;
+    const managed = source === "server" ? server.profiles.find((item) => item.id === profile.id) : undefined;
+    if (source === "server" ? !managed || server.loading || !!server.pending
+      || managed.status === ConnectionStatus.CONNECTING : !isTauri()) return;
+    const activeTarget = connection.status === "running" && connection.profile?.id === profile.id
+      && connection.mode === source && (source === "local" || connection.base === agentUrl);
+    const closing = activeTarget || managed?.status === ConnectionStatus.CONNECTED;
+    if (!closing) {
+      setSelectedId(profile.id);
+      setFocus("terminal");
+      setPanels((state) => ({ ...state, terminal: true }));
+    }
+    // 同步锁住行操作，防止快速双击在状态渲染前重复建立终端。
+    terminalAction.current = true;
+    setTerminalActionId(profile.id);
+    try {
+      if (closing) {
+        // 一个按钮完成 Shell 关闭和 SSH 断开；只有关闭确认后才继续断开底层连接。
+        if (!await terminalController.current.close(profile.id, managed ? agentUrl : undefined)) return;
+        if (managed) await server.disconnect(managed);
+        return;
+      }
+      await terminalController.current.toggle(profile, managed ? {
+        base: agentUrl, ensureConnected: () => server.ensureConnected(managed), refresh: server.refresh,
+      } : undefined);
+    } finally { terminalAction.current = false; setTerminalActionId(undefined); }
   }
 
   useEffect(() => {
@@ -186,12 +224,14 @@ export default function App() {
       connecting: "正在打开服务端终端", running: "服务端终端已打开", closing: "正在关闭终端" }
     : { idle: "SSH 未连接", connecting: "正在启动 SSH", running: "SSH 进程运行中", closing: "正在断开 SSH" })[connection.status];
   const currentTarget = connection.profile ?? selected;
-  const target = currentTarget && `${currentTarget.username}@${currentTarget.host}:${currentTarget.port}`;
+  // 文件目录跟随实际运行的终端，不把侧栏的候选选择误当成当前操作服务器。
+  const filesSource = connection.status !== "idle" && connection.mode ? connection.mode : source;
+  const filesKey = JSON.stringify([filesSource, currentTarget?.id, currentTarget?.host, currentTarget?.port,
+    currentTarget?.username, connection.sessionId, connection.base]);
   const headerButtons = [
-    ["activity", "活动栏", "activity-bar", LayoutPanelLeft],
     ["sidebar", "左侧栏", "left-sidebar", PanelLeft],
     ["terminal", "终端", "terminal-panel", SquareTerminal],
-    ["chat", "AI 助手", "right-sidebar", MessageSquare],
+    ["chat", "AI 助手", "right-sidebar", PanelRight],
   ] as const;
 
   return (
@@ -201,69 +241,61 @@ export default function App() {
           <span class="brand-mark"><SquareTerminal size={17} /></span>
           <strong>HuaSSH</strong>
         </div>
-        <button class="compact-button title-add" title="添加 SSH 连接" aria-label="添加 SSH 连接"
-          onClick={addConnection} disabled={source === "server" && (!!server.pending || server.loading)}><Plus size={16} /><span>添加连接</span></button>
-        <div class="title-connection" title={target ? `${status} · ${target}` : status}>
-          <span class={`status-dot ${connection.status === "running" ? "online" : ""}`} />
-          <span class="connection-label">{currentTarget ? <><strong>{currentTarget.name}</strong><code>{target}</code></> : "未选择连接"}</span>
-        </div>
+        <span class="workspace-caption">远程工作台</span>
+        <div class="title-spacer" />
         <div class="title-actions">
           <div class="panel-tools" aria-label="面板布局">
             {headerButtons.map(([panel, label, id, Icon]) => {
-              const visible = panel === "activity" ? panels.activity : shown(panel);
-              const mainView = panel === "terminal" || panel === "chat";
-              return <button class={mainView ? "compact-button panel-mode" : "icon-button"} key={panel} type="button" title={`${visible ? "隐藏" : "显示"}${label}`}
+              const visible = shown(panel);
+              return <button class="icon-button" key={panel} type="button" title={`${visible ? "隐藏" : "显示"}${label}`}
                 aria-label={`${label}显示切换`} aria-controls={id} aria-pressed={visible}
-                onClick={() => toggle(panel)}><Icon size={16} />{mainView && <span>{label}</span>}</button>;
+                onClick={() => toggle(panel)}><Icon size={17} /></button>;
             })}
           </div>
           <button class="icon-button theme-button" type="button" title={theme.name === "dark" ? "切换浅色主题" : "切换深色主题"}
             aria-label="切换主题" onClick={theme.toggle}>{theme.name === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
-          {!panels.activity && <button class="icon-button" title="服务设置" aria-label="服务设置" onClick={() => open({ kind: "settings" })}><Settings size={16} /></button>}
+          <button class="icon-button" title="服务设置" aria-label="服务设置" onClick={() => open({ kind: "settings" })}><Settings size={17} /></button>
         </div>
       </header>
 
-      <nav id="activity-bar" class="activity-bar" aria-label="工作台导航" hidden={!panels.activity}>
-        {Object.entries(sidebarViews).map(([view, { label, icon: Icon }]) => <button key={view} type="button"
-          class={left && view === sidebarView ? "on" : ""} title={label} aria-label={label} aria-pressed={left && view === sidebarView}
-          aria-controls="left-sidebar" onClick={() => {
-            if (!narrow && left && view === sidebarView) toggle("sidebar");
-            else openSidebar(view as SidebarView);
-          }}><Icon size={19} /></button>)}
-        <div class="activity-spacer" />
-        {narrow && <button class={right ? "on" : ""} title="AI 对话" aria-label="AI 对话" aria-pressed={right}
-          onClick={() => toggle("chat")}><MessageSquare size={18} /></button>}
-        <button class="bottom-activity" title="服务设置" aria-label="服务设置" onClick={() => open({ kind: "settings" })}><Settings size={19} /></button>
-      </nav>
-
-      <LeftSidebar hidden={!left} showViewButtons={!panels.activity} view={sidebarView} profiles={profiles} selected={selected}
+      <ActivityBar view={sidebarView} expanded={left} onSelect={selectSidebar} />
+      <LeftSidebar hidden={!left} profiles={profiles} selected={selected}
+        activeId={connection.status === "running" && connection.mode === source
+          && (source === "local" || connection.base === agentUrl) ? connection.profile?.id : undefined}
+        busyId={terminalActionId} localAvailable={isTauri()} onConnect={(profile) => void toggleTerminal(profile)}
+        view={sidebarView}
         source={source} onSource={changeSource} managed={source === "server" ? server : undefined}
-        onView={openSidebar} onSelect={(profile) => {
+        onSelect={(profile) => {
           setSelectedId(profile.id);
           if (narrow) { setFocus("terminal"); setPanels((state) => ({ ...state, terminal: true })); }
         }} onAdd={addConnection} onEdit={(profile) => source === "server"
           ? open({ kind: "managed", profile: server.profiles.find((item) => item.id === profile.id) })
           : open({ kind: "edit", profile })}
-        onDelete={(profile) => open({ kind: "delete", profile, managed: source === "server" })} />
+        onDelete={(profile) => open({ kind: "delete", profile, managed: source === "server" })}>
+        <RemoteFiles key={filesKey} profile={currentTarget} connection={connection} source={filesSource}
+          visible={left && sidebarView === "files"} blocked={chatBusy} onBusy={setFileBusy}
+          completedRevision={filesRevision}
+          revision={filesRevision + (connection.commandRevision ?? 0)} />
+      </LeftSidebar>
       {leftDivider && <div class="divider-left"><PanelDivider label={terminal ? "调整左侧栏宽度" : "调整两侧栏宽度"}
         controls="left-sidebar" direction={1} value={leftPx} min={minLeft}
         max={Math.min(440, sideBudget - (right ? (terminal ? rightPx : minRight) : 0))}
         onResize={setLeftWidth} /></div>}
-      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} onAdd={addConnection}
+      <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection} locked={fileBusy}
+        controller={terminalController}
         server={source === "server" ? {
           base: agentUrl,
-          ready: !!managedTarget && !server.loading && !server.pending && managedTarget.status !== ConnectionStatus.CONNECTING,
           connected: managedTarget?.status === ConnectionStatus.CONNECTED,
-          ensureConnected: () => managedTarget ? server.ensureConnected(managedTarget) : Promise.reject(new Error("请先选择 SSH 连接。")),
-          refresh: server.refresh,
         } : undefined} />
       {rightDivider && <div class="divider-right"><PanelDivider label="调整 AI 助手宽度" controls="right-sidebar" direction={-1}
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}
-      <ChatPane hidden={!right} base={agentUrl} connection={connection} onSettings={() => open({ kind: "settings" })} />
+      <aside id="right-sidebar" class="tools-pane" aria-label="工具区" hidden={!right}>
+        <ChatPane hidden={false} base={agentUrl} connection={connection} blocked={fileBusy}
+          onBusy={setChatBusy} onComplete={() => setFilesRevision((value) => value + 1)} />
+      </aside>
 
       <footer class="statusbar">
-        <span class="status-chip"><Cable size={14} /> HuaSSH</span>
         <span class="footer-session" role="status"><span class={`status-dot ${connection.status === "running" ? "online" : ""}`} /> {status}</span>
         <span class="footer-protocol"><Monitor size={13} /> {mode} <span aria-hidden="true">·</span> UTF-8</span>
       </footer>

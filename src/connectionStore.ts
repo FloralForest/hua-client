@@ -81,10 +81,10 @@ export function useConnectionStore(base: string, enabled: boolean) {
       if (active.current || profile.status === ConnectionStatus.CONNECTING) throw new Error("正在处理另一项 SSH 操作。");
       if (profile.status !== ConnectionStatus.CONNECTED) await changeConnection(profile, true);
     },
-    async toggle(profile: ManagedProfile) {
-      const connected = profile.status !== ConnectionStatus.CONNECTED;
+    async disconnect(profile: ManagedProfile) {
       try {
-        await changeConnection(profile, connected);
+        // 断开是明确的目标状态，不能根据旧列表状态反向切换成连接。
+        await changeConnection(profile, false);
       } catch (cause) {
         if (currentBase.current === base) {
           const message = errorMessage(cause);

@@ -31,3 +31,9 @@ export async function resizeTerminal(base: string, sessionId: string, size: Term
 export async function closeTerminal(base: string, sessionId: string, keepalive = false) {
   await request(base, "POST", path + "close", { query: { sessionId }, keepalive });
 }
+
+export async function execTerminal(base: string, sessionId: string, command: string, signal: AbortSignal) {
+  const data = await request(base, "POST", path + "exec", { body: { sessionId, command }, signal, timeout: 45_000 });
+  if (!isRecord(data) || typeof data.output !== "string") throw new RequestError("protocol", "终端没有返回有效的命令输出。");
+  return data.output;
+}

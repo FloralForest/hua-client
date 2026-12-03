@@ -2,8 +2,9 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ArrowRight, CircleDot, LoaderCircle, Plug, SquareTerminal, Terminal as TerminalIcon, Trash2, Unplug } from "lucide-preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { LoaderCircle, SquareTerminal, Trash2, X } from "lucide-preact";
+import type { Ref } from "preact";
+import { useEffect, useImperativeHandle, useRef, useState } from "preact/hooks";
 import { openTerminal, closeTerminal, type TerminalSize } from "./api/sshTerminal";
 import { errorMessage } from "./connectionStore";
 import { remoteTerminal } from "./remoteTerminal";
@@ -12,9 +13,16 @@ import type { SshProfile } from "./workspace";
 type StreamEvent = { kind: "output"; bytes: number[] } | { kind: "closed"; code: number | null };
 export type TerminalStatus = "idle" | "connecting" | "running" | "closing";
 type Mode = "server" | "local";
-export type TerminalConnection = { status: TerminalStatus; profile?: SshProfile; mode?: Mode; sessionId?: string; base?: string };
+export type TerminalConnection = { status: TerminalStatus; profile?: SshProfile; mode?: Mode; sessionId?: string; base?: string;
+  inputPending?: boolean; commandRevision?: number };
+export type TerminalServer = { base: string; ensureConnected: () => Promise<void>; refresh: () => void };
+export type TerminalController = {
+  toggle: (profile: SshProfile, server?: TerminalServer) => Promise<void>;
+  close: (profileId: string, serverBase?: string) => Promise<boolean>;
+};
 type Transport = {
   mode: Mode;
+  profileId: string;
   sessionId?: string;
   base?: string;
   write?: (data: string) => Promise<void>;
@@ -26,13 +34,14 @@ type Transport = {
 type Props = {
   hidden: boolean;
   profile: SshProfile | undefined;
-  server?: { base: string; ready: boolean; connected: boolean; ensureConnected: () => Promise<void>; refresh: () => void };
+  server?: { base: string; connected: boolean };
+  controller: Ref<TerminalController>;
   theme: ITheme;
-  onAdd: () => void;
+  locked?: boolean;
   onConnection: (connection: TerminalConnection) => void;
 };
 
-export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnection }: Props) {
+export function TerminalPane({ hidden, profile, server, controller, theme, locked = false, onConnection }: Props) {
   const surface = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const current = useRef<Transport | null>(null);
@@ -41,22 +50,62 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
   const [lastProfile, setLastProfile] = useState<SshProfile>();
   const [lastSource, setLastSource] = useState<string>();
   const [error, setError] = useState("");
+  const [inputPending, setInputPending] = useState(false);
+  const [commandRevision, setCommandRevision] = useState(0);
+  const awaitingPrompt = useRef(false);
+  const outputTail = useRef("");
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   const desktop = isTauri();
   const active = status !== "idle";
   const target = active ? lastProfile : profile;
   const source = server ? server.base : "local";
   const mode = active ? current.current?.mode : server ? "server" : "local";
-  const canOpen = !!profile && (server ? server.ready : desktop);
+
+  useImperativeHandle(controller, () => ({
+    async close(profileId, serverBase) {
+      const session = current.current;
+      // 断开非当前服务器时，不得误关正在操作的另一台服务器的 Shell。
+      if (!session || session.profileId !== profileId || session.base !== serverBase
+        || session.mode !== (serverBase ? "server" : "local")) return true;
+      return disconnect();
+    },
+    async toggle(requested, requestedServer) {
+      const session = current.current;
+      const sameTarget = session?.profileId === requested.id
+        && session.mode === (requestedServer ? "server" : "local") && session.base === requestedServer?.base;
+      // 行按钮携带自己的目标快照；切换服务器必须先关闭旧 Shell，不能只改选中项后复用旧会话。
+      if (session && !(await disconnect())) return;
+      if (!sameTarget) await connect(requested, requestedServer);
+    },
+  }));
 
   useEffect(() => {
     // 只发布运行中的服务端 Shell ID；连接配置 ID 和本机进程 ID 不能用于 AI 工具绑定。
     onConnection({ status, profile: active ? lastProfile : undefined, mode,
       sessionId: status === "running" ? current.current?.sessionId : undefined,
-      base: current.current?.base });
-  }, [status, active, lastProfile, mode, onConnection]);
+      base: current.current?.base, inputPending, commandRevision });
+  }, [status, active, lastProfile, mode, onConnection, inputPending, commandRevision]);
 
   useEffect(() => {
-    if (status === "idle" && lastProfile && (lastSource !== source || !profile || lastProfile.id !== profile.id
+    if (terminal.current) terminal.current.options.disableStdin = locked || !inputEnabled.current;
+  }, [locked]);
+
+  function presentOutput(text: string) {
+    // 目录元数据由 exec 响应消费，不把 Base64 查询协议刷到用户的终端屏幕。
+    if (lockedRef.current) return;
+    terminal.current?.write(text);
+    outputTail.current = (outputTail.current + text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").slice(-512);
+    if (awaitingPrompt.current && /(?:^|[\r\n])[^\r\n]{0,200}[#$>%❯] ?$/.test(outputTail.current)) {
+      awaitingPrompt.current = false;
+      setInputPending(false);
+      setCommandRevision((value) => value + 1);
+    }
+  }
+
+  useEffect(() => {
+    // 旧终端的 idle effect 可能晚于新连接执行；用实时引用保护新目标，不清掉刚建立的 B 会话标签。
+    if (status === "idle" && !current.current && lastProfile && (lastSource !== source || !profile || lastProfile.id !== profile.id
       || lastProfile.host !== profile.host || lastProfile.port !== profile.port
       || lastProfile.username !== profile.username)) {
       terminal.current?.reset();
@@ -91,7 +140,9 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
     observer.observe(host);
     const input = term.onData((data) => {
       const session = current.current;
-      if (!session?.write || !inputEnabled.current) return;
+      if (!session?.write || !inputEnabled.current || lockedRef.current) return;
+      setInputPending(true);
+      if (/[\r\n\x03\x04]/.test(data)) awaitingPrompt.current = true;
       if (session.mode === "server" && session.queued + data.length > 65_536) {
         setError("本次输入未发送。粘贴内容过大，或前一批输入尚未送达。");
         return;
@@ -140,15 +191,19 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
     if (terminal.current) terminal.current.options.theme = theme;
   }, [theme]);
 
-  async function connect() {
+  async function connect(profile: SshProfile, server?: TerminalServer) {
     const term = terminal.current;
-    if (!canOpen || !profile || !term || current.current) return;
-    const session: Transport = { mode: server ? "server" : "local", writes: Promise.resolve(), queued: 0 };
+    if ((!server && !desktop) || !term || current.current) return;
+    const session: Transport = { mode: server ? "server" : "local", profileId: profile.id,
+      base: server?.base, writes: Promise.resolve(), queued: 0 };
     current.current = session;
     setLastProfile(profile);
-    setLastSource(source);
+    setLastSource(server?.base ?? "local");
     setStatus("connecting");
     setError("");
+    setInputPending(false);
+    awaitingPrompt.current = false;
+    outputTail.current = "";
     term.reset();
     function finish(message: string) {
       if (current.current !== session || !term) return;
@@ -156,6 +211,7 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
       inputEnabled.current = false;
       term.options.disableStdin = true;
       setStatus("idle");
+      setInputPending(false);
       term.writeln("\r\n\x1b[90m[" + message + "]\x1b[0m");
     }
     try {
@@ -171,7 +227,7 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
         }
         // 会话绑定到打开时的配置和服务地址，切换侧栏选中项不会改写命令去向。
         const remote = remoteTerminal(base, sessionId, {
-          output: (text) => { if (current.current === session) term.write(text); },
+          output: (text) => { if (current.current === session) presentOutput(text); },
           ended: (cause) => {
             if (current.current !== session) return;
             if (cause) setError("终端输出读取失败。" + errorMessage(cause));
@@ -184,15 +240,16 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
           },
         });
         Object.assign(session, remote, { sessionId, base });
-        term.write(initialOutput);
+        presentOutput(initialOutput);
         void remote.start();
         if (term.cols !== size.cols || term.rows !== size.rows) remote.resize({ cols: term.cols, rows: term.rows });
       } else {
         const id = crypto.randomUUID();
         const channel = new Channel<StreamEvent>();
+        const localDecoder = new TextDecoder();
         channel.onmessage = (event) => {
           if (current.current !== session) return;
-          if (event.kind === "output") term.write(Uint8Array.from(event.bytes));
+          if (event.kind === "output") presentOutput(localDecoder.decode(Uint8Array.from(event.bytes), { stream: true }));
           else finish("SSH 已结束" + (event.code === null ? "" : " · 退出码 " + event.code));
         };
         session.close = () => invoke("ssh_disconnect", { id });
@@ -220,21 +277,29 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
 
   async function disconnect() {
     const session = current.current;
-    if (!session?.close || status !== "running") return;
+    if (!session?.close || status !== "running") return false;
     inputEnabled.current = false;
     if (terminal.current) terminal.current.options.disableStdin = true;
     setStatus("closing");
     try {
       await session.close();
-      if (session.mode === "server" && current.current === session) terminal.current?.writeln("\r\n\x1b[90m[终端已关闭]\x1b[0m");
+      if (current.current === session) {
+        current.current = null;
+        setStatus("idle");
+        setInputPending(false);
+        terminal.current?.writeln("\r\n\x1b[90m[终端已关闭]\x1b[0m");
+      }
+      return true;
     } catch (cause) {
-      if (current.current !== session) return;
+      if (current.current !== session) return false;
       if (session.mode === "local") {
         inputEnabled.current = true;
         if (terminal.current) terminal.current.options.disableStdin = false;
         setStatus("running");
         setError("停止 SSH 进程失败。");
       } else setError("未能确认服务端终端已关闭。" + errorMessage(cause));
+      // 关闭未确认时不接着打开另一台，避免用户以为已经完成切换。
+      return false;
     } finally {
       if (session.mode === "server" && current.current === session) {
         current.current = null;
@@ -246,48 +311,23 @@ export function TerminalPane({ hidden, profile, server, theme, onAdd, onConnecti
   return (
     <section id="terminal-panel" class="terminal-pane" aria-label="SSH 终端" hidden={hidden}>
       <header class="terminal-tabs">
-        <span class="selected-tab"><SquareTerminal size={16} /> <span>{mode === "server" ? "服务端终端" : "本机终端"}</span></span>
-        <span class="terminal-tab-label">{target?.name ?? "本地工作区"}</span>
+        <span class="selected-tab"><SquareTerminal size={16} /><span class="terminal-tab-label">{target?.name ?? "终端"}</span></span>
+        <span class="terminal-location">{target && <code title={`${target.username}@${target.host}:${target.port}`}>{target.username}@{target.host}:{target.port}</code>}</span>
         <div class="heading-tools">
           <button class="icon-button" title="清屏" aria-label="清屏" disabled={!lastProfile} onClick={() => terminal.current?.clear()}><Trash2 size={16} /></button>
-          {active
-            ? <button type="button" class="compact-button" onClick={() => void disconnect()} disabled={status !== "running"}>
-              {status === "running" ? <Unplug size={15} /> : <LoaderCircle size={15} class="spin" />}
-              {status === "closing" ? "关闭中…" : status === "connecting" ? "启动中…" : mode === "server" ? "关闭终端" : "断开"}
-            </button>
-            : <button type="button" class="compact-button" title={!server && !desktop ? "本机 SSH 需要桌面客户端" : undefined}
-              disabled={!canOpen} onClick={() => void connect()}><Plug size={15} /> {server ? "打开终端" : "连接"}</button>}
         </div>
       </header>
-      <div class="terminal-subbar">
-        <span class="terminal-location">
-          <CircleDot size={13} class={status === "running" ? "accent" : ""} />
-          {target ? <code>{target.username}@{target.host}:{target.port}</code> : "未选择服务器"}
-        </span>
-        <span class="text-muted protocol">SSH</span>
-      </div>
       <div class="terminal-body">
         <div class={`xterm-surface ${!lastProfile && !active ? "terminal-hidden" : ""}`} ref={surface} aria-label="SSH 命令输入与输出" />
         {!lastProfile && !active && (
           <div class="terminal-empty">
-            <div class="terminal-art" aria-hidden="true">
-              <div class="terminal-art-window">
-                <div class="terminal-art-bar"><i /><i /><i /><span>SSH</span></div>
-                <div class="terminal-art-prompt"><TerminalIcon size={24} strokeWidth={1.7} /><span /></div>
-              </div>
-            </div>
-            <h1>{profile ? profile.name : "远程终端"}</h1>
-            <p>{server?.connected ? "SSH 已连接 · 终端未打开" : server || desktop ? "SSH 未连接" : "SSH 未连接 · 网页预览"}</p>
-            {profile ? (
-              <button class="primary-button" onClick={() => void connect()} disabled={!canOpen}>
-                <Plug size={16} /> {server ? server.connected ? "进入终端" : "连接并打开" : "连接服务器"}
-              </button>
-            ) : (
-              <button class="primary-button" onClick={onAdd}>添加服务器 <ArrowRight size={16} /></button>
-            )}
+            <SquareTerminal size={38} strokeWidth={1.35} class="terminal-empty-symbol" aria-hidden="true" />
+            <h2>{profile ? profile.name : "未选择服务器"}</h2>
+            <p>{server?.connected ? "终端未打开" : server || desktop ? "SSH 未连接" : "本机 SSH 需要桌面客户端"}</p>
           </div>
         )}
-        {error && <div class="terminal-error" role="alert">{error}<button onClick={() => setError("")}>关闭</button></div>}
+        {locked && <div class="terminal-operation" role="status"><LoaderCircle size={14} class="spin" />读取远程目录中</div>}
+        {error && <div class="terminal-error" role="alert">{error}<button class="icon-button" title="关闭提示" aria-label="关闭提示" onClick={() => setError("")}><X size={15} /></button></div>}
       </div>
     </section>
   );
