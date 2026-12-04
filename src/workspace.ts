@@ -1,3 +1,5 @@
+import { accountKey } from "./auth/identity";
+
 export type SshProfile = {
   id: string;
   name: string;
@@ -21,7 +23,7 @@ export function validProfile({ name, host, port, username }: Omit<SshProfile, "i
 
 export function readProfiles(): SshProfile[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(profileKey) || "[]");
+    const parsed: unknown = JSON.parse(localStorage.getItem(accountKey(profileKey)) || "[]");
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
     return parsed.flatMap((entry) => {
@@ -39,7 +41,7 @@ export function readProfiles(): SshProfile[] {
 }
 
 export function saveProfiles(profiles: SshProfile[]) {
-  localStorage.setItem(profileKey, JSON.stringify(profiles));
+  localStorage.setItem(accountKey(profileKey), JSON.stringify(profiles));
 }
 
 export function normalizeAgentUrl(input: string) {

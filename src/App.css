@@ -287,10 +287,6 @@ h1, h2, p { margin: 0; }
 .dialog-fields .dialog-check { display: flex; align-items: center; }
 .dialog-fields .dialog-check input { width: 15px; height: 15px; accent-color: var(--blue); }
 .ssh-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.service-probe { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
-.service-probe .compact-button { flex: none; }
-.service-probe [data-result="true"] { color: var(--accent); }
-.service-probe [data-result="false"] { color: var(--danger); }
 .host-fields { display: grid; grid-template-columns: minmax(0, 1fr) 87px; gap: 9px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; padding: 14px 17px 17px; }
 .delete-prompt, .form-error { padding: 14px 17px 0; line-height: 1.55; overflow-wrap: anywhere; }
@@ -339,6 +335,11 @@ h1, h2, p { margin: 0; }
 .profile-text strong { font-size: 12px; font-weight: 580; }
 .profile-text small { font-size: 10px; }
 .profile-text .profile-status { font-size: 10px; }
+.profile-text .profile-owner { font-family: inherit; color: var(--subtle); }
+.readonly-profile .profile-select { cursor: default; padding-right: 8px; width: 100%; }
+.readonly-profile .profile-text { flex: 1; }
+.overview-icon { flex: none; display: inline-flex; color: var(--subtle); margin-left: auto; }
+.readonly-label { color: var(--subtle); margin-left: 5px; }
 .profile-menu { position: relative; flex: none; margin-right: 3px; }
 .profile-menu summary { list-style: none; width: 25px; height: 28px; }
 .profile-menu summary::-webkit-details-marker { display: none; }

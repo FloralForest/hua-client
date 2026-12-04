@@ -1,21 +1,22 @@
 import { isRecord } from "./api/request";
+import { accountKey } from "./auth/identity";
 
 export const terminalRestoreKey = "huassh:terminal-restore:v1";
 export type TerminalRestoreTarget = { base: string; profileId: string };
 
 // 只保存本标签页打开过的服务器指针，不保存 Shell ID、命令、输出或凭据。
 export function rememberTerminal(target: TerminalRestoreTarget) {
-  try { sessionStorage.setItem(terminalRestoreKey, JSON.stringify(target)); } catch { /* 无存储权限时仍可手动打开。 */ }
+  try { sessionStorage.setItem(accountKey(terminalRestoreKey), JSON.stringify(target)); } catch { /* 无存储权限时仍可手动打开。 */ }
 }
 export function forgetTerminal(target?: TerminalRestoreTarget) {
   try {
     const value = readTerminal();
-    if (!target || value?.base === target.base && value.profileId === target.profileId) sessionStorage.removeItem(terminalRestoreKey);
+    if (!target || value?.base === target.base && value.profileId === target.profileId) sessionStorage.removeItem(accountKey(terminalRestoreKey));
   } catch { /* 不影响显式关闭。 */ }
 }
 function readTerminal(): TerminalRestoreTarget | undefined {
   try {
-    const raw = sessionStorage.getItem(terminalRestoreKey);
+    const raw = sessionStorage.getItem(accountKey(terminalRestoreKey));
     if (!raw || raw.length > 2400) return;
     const value: unknown = JSON.parse(raw);
     if (isRecord(value) && typeof value.base === "string" && /^https?:\/\//.test(value.base) && value.base.length <= 2048

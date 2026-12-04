@@ -1,5 +1,6 @@
 import { API_CONFIG, DRAWING_AGENT_ID } from "../config";
 import { apiOrigin } from "../../api/request";
+import { authFetch } from "../../auth/session";
 import { CHAT_STAGES } from "../types/api";
 import type { AgentConfig, ApiResponse, ChatProgressEvent, ChatRequest, ChatResponse, CreateSessionRequest, CreateSessionResponse } from "../types/api";
 
@@ -47,10 +48,9 @@ async function withResponse<T>(base: string, path: string, body: unknown, option
     options.timeoutMs ?? API_CONFIG.timeoutMs,
   );
   try {
-    const response = await fetch(`${apiOrigin(base)}${path}`, {
+    const response = await authFetch(`${apiOrigin(base)}${path}`, {
       method: body === undefined ? "GET" : "POST",
       // 与现有工作台一致，不引入演示登录 Cookie，也不跨域携带凭据。
-      credentials: "omit",
       redirect: "error",
       cache: "no-store",
       signal: controller.signal,

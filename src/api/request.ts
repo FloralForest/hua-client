@@ -1,4 +1,5 @@
 import { defaultAgentUrl } from "../workspace";
+import { authFetch } from "../auth/session";
 
 type ErrorKind = "network" | "timeout" | "http" | "protocol" | "business";
 
@@ -27,8 +28,8 @@ export async function request(base: string, method: "GET" | "POST", path: string
   let timedOut = false;
   const timer = window.setTimeout(() => { timedOut = true; cancel(); }, options.timeout ?? 15_000);
   try {
-    const response = await fetch(`${origin}${path}${query}`, {
-      method, signal: controller.signal, credentials: "omit", redirect: "error", cache: "no-store", keepalive: options.keepalive,
+    const response = await authFetch(`${origin}${path}${query}`, {
+      method, signal: controller.signal, redirect: "error", cache: "no-store", keepalive: options.keepalive,
       headers: options.body === undefined ? { Accept: "application/json" } : {
         Accept: "application/json", "Content-Type": "application/json",
       },

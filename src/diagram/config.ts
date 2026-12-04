@@ -1,3 +1,4 @@
+import { accountKey } from "../auth/identity";
 /** 绘图复用 HuaSSH 服务地址；固定 Agent，不将 SSH 会话或认证配置发送到绘图接口。 */
 export const DRAWING_AGENT_ID = "100004";
 export const API_CONFIG = {
@@ -12,10 +13,11 @@ export const API_CONFIG = {
   },
 } as const;
 
-let identity: string | undefined;
+let identity: string | undefined, identityScope = "";
 export function drawingUserId() {
+  const key = accountKey("huassh:diagram-user:v1");
+  if (identityScope !== key) { identityScope = key; identity = undefined; }
   if (identity) return identity;
-  const key = "huassh:diagram-user:v1";
   try {
     const saved = localStorage.getItem(key);
     if (saved && /^drawing-[a-f0-9-]{36}$/.test(saved)) return identity = saved;

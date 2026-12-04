@@ -1,4 +1,5 @@
 import { apiOrigin, isRecord, request } from "./api/request";
+import { authFetch } from "./auth/session";
 
 export type Agent = { agentId: string; agentName: string; requiresTerminal: boolean };
 type Context = { agentId: string; userId: string };
@@ -45,10 +46,10 @@ export async function sendChat(
   onProgress: (event: ChatProgress) => void,
 ) {
   // 绑定真实 Shell ID；前端只消费执行事件，不把模型文本再次当作命令发送。
-  const response = await fetch(apiOrigin(base) + "/api/v1/chat_stream", {
+  const response = await authFetch(apiOrigin(base) + "/api/v1/chat_stream", {
     method: "POST",
     headers: { Accept: "text/event-stream, application/x-ndjson", "Content-Type": "application/json" },
-    body: JSON.stringify(context), credentials: "omit", cache: "no-store", redirect: "error", signal,
+    body: JSON.stringify(context), cache: "no-store", redirect: "error", signal,
   });
   if (!response.ok) throw new Error(`流式对话请求失败（HTTP ${response.status}）。`);
   if (!response.body) throw new Error("智能体没有返回回复流。");

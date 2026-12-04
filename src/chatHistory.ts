@@ -1,4 +1,5 @@
 import { isRecord, request } from "./api/request";
+import { accountKey } from "./auth/identity";
 
 export type HistorySession = { sessionId: string; title: string; updatedAt: number; messageCount: number };
 export type HistoryMessage = { id: string; role: "user" | "assistant"; content: string; createdAt: number };
@@ -33,13 +34,12 @@ export async function loadChatMessages(base: string, context: Context & { sessio
   return { messages, hasMore: data.hasMore, nextBeforeId: data.nextBeforeId as string | null };
 }
 
-// 浏览器仅保存匿名身份和会话指针，正文由后端保存；这些编号不是登录凭据。
-export function chatIdentity(base: string, agentId: string, target: string) {
-  const key = `huassh:chat-identity:v1:${encodeURIComponent(base)}:${encodeURIComponent(agentId)}:${encodeURIComponent(target)}`;
-  let userId = localStorage.getItem(key);
-  if (!userId) { userId = `huassh-${crypto.randomUUID()}`; localStorage.setItem(key, userId); }
-  if (!/^huassh-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(userId)) throw new Error("聊天身份存储损坏，未覆盖原数据。");
-  return userId;
+// 只提交稳定业务范围，不再把随机浏览器 UUID 当用户；真实账号由后端 Session 绑定。
+// 同一账号换浏览器或清理缓存后，仍能查询相同范围内的后端历史。
+export function chatIdentity(agentId: string, target: string) {
+  const scope = `${agentId}|${target}`;
+  if (!agentId || scope.length > 128) throw new Error("聊天范围无效");
+  return scope;
 }
-export const activeChatKey = (base: string, userId: string) => `huassh:chat-active:v1:${encodeURIComponent(base)}:${userId}`;
-export const selectedAgentKey = (base: string) => `huassh:chat-agent:v1:${encodeURIComponent(base)}`;
+export const activeChatKey = (base: string, userId: string) => accountKey(`huassh:chat-active:v1:${encodeURIComponent(base)}:${userId}`);
+export const selectedAgentKey = (base: string) => accountKey(`huassh:chat-agent:v1:${encodeURIComponent(base)}`);

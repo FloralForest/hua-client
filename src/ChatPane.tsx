@@ -136,7 +136,7 @@ function Conversation({ hidden, base, connection, onComplete, agents, agentId, s
     catalogReady.current = false;
     setHistoryLoading(true); setHistoryReady(false); setHistoryError("");
     void (async () => {
-      user.current = chatIdentity(base, agentId, scope);
+      user.current = chatIdentity(agentId, scope);
       const list = await listChatSessions(base, { agentId, userId: user.current }, controller.signal);
       if (controller.signal.aborted) return;
       setHistoryList(list); catalogReady.current = true;
