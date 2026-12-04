@@ -218,8 +218,8 @@ h1, h2, p { margin: 0; }
 .agent-strip { display: flex; align-items: center; padding-top: 7px; gap: 5px; }
 .agent-picker { position: relative; min-width: 0; flex: 1; height: 30px; color: var(--muted); }
 .agent-picker > svg:first-child { position: absolute; z-index: 1; left: 8px; top: 8px; pointer-events: none; color: var(--blue); }
-.agent-picker select { width: 100%; height: 100%; padding: 0 26px 0 31px; appearance: none; border: 1px solid var(--control-line); border-radius: 5px; background: var(--panel); text-overflow: ellipsis; }
-.select-chevron { pointer-events: none; position: absolute; right: 8px; top: 9px; }
+.agent-picker .soft-select { width: 100%; height: 100%; }
+.agent-picker .soft-select-trigger { min-height: 100%; height: 100%; padding-left: 31px; }
 .chat-transcript { min-height: 0; flex: 1; overflow: auto; padding: 13px 12px; }
 .chat-history { flex: none; border-bottom: 1px solid var(--line); padding: 8px 12px; min-width: 0; }
 .chat-history > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 5px; }
@@ -277,11 +277,13 @@ h1, h2, p { margin: 0; }
 .dialog-fields input { width: 100%; height: 35px; padding: 0 8px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--terminal); }
 .managed-dialog { width: min(470px, calc(100% - 30px)); max-height: calc(100% - 24px); overflow: auto; }
 .dialog-tabs { padding: 12px 17px 0; }
-.dialog-fields select, .dialog-fields textarea {
+.dialog-fields textarea {
   width: 100%; min-height: 35px; padding: 7px 8px; color: inherit;
   border: 1px solid var(--control-line); border-radius: 5px; background: var(--terminal);
 }
 .dialog-fields textarea { resize: vertical; }
+.dialog-fields .soft-select { width: 100%; }
+.dialog-fields .soft-select-trigger { min-height: 35px; background: var(--terminal); }
 .dialog-fields .dialog-check { display: flex; align-items: center; }
 .dialog-fields .dialog-check input { width: 15px; height: 15px; accent-color: var(--blue); }
 .ssh-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -324,8 +326,7 @@ h1, h2, p { margin: 0; }
 .filter-box { height: 31px; border-color: var(--line); background: var(--terminal); font-size: 12px; }
 .list-heading { padding: 2px 12px 7px; font-size: 10px; }
 .source-picker { display: flex; align-items: center; min-width: 0; position: relative; }
-.source-picker select { appearance: none; border: 0; background: transparent; color: var(--muted); padding: 3px 19px 3px 0; font-size: 11px; cursor: pointer; }
-.source-picker > svg { position: absolute; right: 2px; pointer-events: none; }
+.source-picker .soft-select-trigger { min-height: 26px; padding: 3px 5px; font-size: 11px; }
 .source-row { display: flex; align-items: center; gap: 8px; min-height: 34px; flex: none; padding: 3px 12px; border-bottom: 1px solid var(--line); }
 .connection-count { margin-left: auto; color: var(--subtle); font-size: 10px; font-variant-numeric: tabular-nums; }
 .server-list { padding-inline: 7px; }
@@ -361,9 +362,8 @@ h1, h2, p { margin: 0; }
 .terminal-error button { text-decoration: none; }
 .chat-heading { min-height: 41px; gap: 2px; padding-inline: 8px 6px; }
 .chat-heading .agent-picker { height: 29px; }
-.chat-heading .agent-picker select { background: transparent; border-color: transparent; padding-left: 28px; font-size: 11px; }
+.chat-heading .agent-picker .soft-select-trigger { padding-left: 28px; font-size: 11px; }
 .chat-heading .agent-picker > svg:first-child { left: 6px; top: 7px; color: var(--blue); }
-.chat-heading .agent-picker .select-chevron { top: 8px; }
 .chat-heading .icon-button { width: 27px; height: 29px; }
 .chat-transcript { padding: 15px 14px; }
 .chat-empty h2 { font-size: 15px; }

@@ -7,6 +7,7 @@ import { bytes, percent, time, uptime, type MetricsSample } from "./metrics";
 import { useServerMetrics } from "./useServerMetrics";
 import { chartPalette as palette } from "./palette";
 import ServerDetailsPanel from "./ServerDetailsPanel";
+import { SoftSelect } from "../SoftSelect";
 import "./monitor.css";
 
 type Props = {
@@ -78,20 +79,17 @@ export default function ServerMonitor({ base, visible, theme, profiles, preferre
       <h1><Activity size={18} />服务器监控</h1>
       <div class="monitor-controls">
         <label class="monitor-auto"><input type="checkbox" checked={metrics.automatic} onChange={(event) => metrics.setAutomatic(event.currentTarget.checked)} />自动更新</label>
-        <select aria-label="采样间隔" value={metrics.interval} onChange={(event) => metrics.setInterval(Number(event.currentTarget.value))}>
-          <option value={500}>500ms</option><option value={3000}>3s</option><option value={5000}>5s</option><option value={15000}>15s</option>
-        </select>
+        <SoftSelect label="采样间隔" value={metrics.interval} onChange={(next) => metrics.setInterval(Number(next))}
+          options={[{ value: 500, label: "500ms" }, { value: 3000, label: "3s" }, { value: 5000, label: "5s" }, { value: 15000, label: "15s" }]} />
         <button class="icon-button" type="button" title="刷新监控数据" aria-label="刷新监控数据" disabled={metrics.pending || !connected}
           onClick={() => { metrics.refresh(); setDetailsRevision((value) => value + 1); }}><RefreshCw size={16} class={metrics.pending ? "spin" : ""} /></button>
       </div>
     </header>
     <div class="monitor-body">
       <div class="monitor-target-row">
-        <label class="monitor-target"><Server size={17} /><select aria-label="监控服务器" value={profile?.id ?? ""}
-          disabled={!profiles.length || loading} onChange={(event) => setChosen(event.currentTarget.value)}>
-          {!profiles.length && <option value="">暂无服务器</option>}
-          {profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
+        <label class="monitor-target"><Server size={17} /><SoftSelect label="监控服务器" value={profile?.id ?? ""}
+          disabled={!profiles.length || loading} onChange={setChosen}
+          options={profiles.length ? profiles.map((item) => ({ value: item.id, label: item.name })) : [{ value: "", label: "暂无服务器" }]} /></label>
         <span class="monitor-live" data-level={metrics.error ? "error" : !connected || metrics.paused ? "waiting" : "normal"} role="status">
           <span class="status-dot" />{state}
         </span>
@@ -126,9 +124,8 @@ export default function ServerMonitor({ base, visible, theme, profiles, preferre
           <dl class="disk-space"><div><dt>已使用</dt><dd>{bytes(latest?.disk?.usedBytes)}</dd></div><div><dt>可用</dt><dd>{bytes(latest?.disk?.availableBytes)}</dd></div></dl>
         </section>
         <section class="monitor-section network-section"><header><h2>网络速率</h2><div class="monitor-legend"><span class="legend-green">接收</span><span class="legend-blue">发送</span></div>
-          {network && <select aria-label="网络接口" value={network.name} onChange={(event) => setNetworkName(event.currentTarget.value)}>
-            {latest.networks.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-          </select>}</header>
+          {network && <SoftSelect label="网络接口" value={network.name} onChange={setNetworkName}
+            options={latest.networks.map((item) => ({ value: item.name, label: item.name }))} />}</header>
           {latest && network ? <MetricChart theme={theme} option={networkOption} label={`${network.name} 接收和发送速率趋势`} />
             : <div class="monitor-chart-empty"><Activity size={25} /><span>{latest ? "暂无网络接口" : empty}</span></div>}
           {latest && rate?.received == null && <p class="monitor-sampling" role="status">等待两个连续样本</p>}

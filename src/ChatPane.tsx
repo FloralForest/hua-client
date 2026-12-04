@@ -1,9 +1,10 @@
-import { Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, GitFork, History, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Sparkles, Square, Timer, User, Wrench, XCircle } from "lucide-preact";
+import { Bot, Check, CheckCircle2, ChevronRight, Copy, GitFork, History, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Sparkles, Square, Timer, User, Wrench, XCircle } from "lucide-preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lazy, Suspense } from "preact/compat";
 import { createSession, loadAgents, sendChat, type Agent, type ToolUpdate } from "./agent";
 import { isRecord } from "./api/request";
 import type { TerminalConnection } from "./TerminalPane";
+import { SoftSelect } from "./SoftSelect";
 import { activeChatKey, chatIdentity, listChatSessions, loadChatMessages, selectedAgentKey, type HistoryMessage, type HistorySession } from "./chatHistory";
 
 type Message = { id: string; role: "assistant" | "user"; label: string; time: string; text: string;
@@ -266,12 +267,10 @@ function Conversation({ hidden, base, connection, onComplete, agents, agentId, s
       <header class="pane-heading chat-heading">
         <div class="agent-picker">
           <Bot size={15} />
-          <select aria-label="选择智能体" value={agentId} disabled={busy || status !== "ready" || !agents.length}
-            onChange={(event) => { if (!flight.current) onAgentChange(event.currentTarget.value); }}>
-            {!agents.length && <option value="">{status === "loading" ? "正在连接…" : status === "offline" ? "智能体加载失败" : "没有可用智能体"}</option>}
-            {agents.map((agent) => <option key={agent.agentId} value={agent.agentId}>{agent.agentName}</option>)}
-          </select>
-          <ChevronDown size={13} class="select-chevron" />
+          <SoftSelect label="选择智能体" value={agentId} quiet disabled={busy || status !== "ready" || !agents.length}
+            onChange={(next) => { if (!flight.current) onAgentChange(next); }}
+            options={agents.length ? agents.map((agent) => ({ value: agent.agentId, label: agent.agentName }))
+              : [{ value: "", label: status === "loading" ? "正在连接…" : status === "offline" ? "智能体加载失败" : "没有可用智能体" }]} />
         </div>
         <div class="heading-tools">
           <button class="icon-button" title="刷新智能体" aria-label="刷新智能体" disabled={busy || status === "loading"}

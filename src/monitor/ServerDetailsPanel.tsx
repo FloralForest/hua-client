@@ -6,6 +6,7 @@ import { type IoSample } from "./details";
 import { bytes, percent, time } from "./metrics";
 import { chartPalette } from "./palette";
 import { useServerDetails } from "./useServerDetails";
+import { SoftSelect } from "../SoftSelect";
 
 type Props = { base: string; id: string; connected: boolean; visible: boolean; automatic: boolean; interval: number; revision: number; theme: ThemeName };
 const level = (value?: number | null) => value != null && value >= 90 ? "error" : value != null && value >= 75 ? "waiting" : "normal";
@@ -70,8 +71,8 @@ export default function ServerDetailsPanel({ base, id, connected, visible, autom
         <header><h2><Activity size={15} />磁盘 IO</h2><div class="details-segment" role="group" aria-label="磁盘 IO 指标">
           <button type="button" aria-pressed={mode === "bytes"} onClick={() => setMode("bytes")}>读写速率</button>
           <button type="button" aria-pressed={mode === "iops"} onClick={() => setMode("iops")}>IOPS</button></div>
-          {device && <select aria-label="IO 设备" value={device.name} onChange={(event) => setDeviceName(event.currentTarget.value)}>
-            {latest?.disks.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}</header>
+          {device && <SoftSelect label="IO 设备" value={device.name} onChange={setDeviceName}
+            options={latest!.disks.map((item) => ({ value: item.name, label: item.name }))} />}</header>
         <div class="io-legend monitor-legend"><span class="legend-green">读取</span><span class="legend-blue">写入</span></div>
         {option && ready ? <MetricChart option={option} theme={theme} label={`${device!.name} 磁盘${mode === "bytes" ? "读写速率" : "IOPS"}趋势`} />
           : <div class="monitor-chart-empty"><HardDrive size={23} /><span>{device ? "等待连续 IO 样本" : latest ? "没有可读取的块设备" : empty}</span></div>}

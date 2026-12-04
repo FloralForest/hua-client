@@ -1,9 +1,10 @@
-import { ChevronDown, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Search, Server, Trash2, Unplug } from "lucide-preact";
+import { LoaderCircle, Pencil, Plug, Plus, RefreshCw, Search, Server, Trash2, Unplug } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { SidebarView } from "./ActivityBar";
 import { ConnectionStatus, sshStatusText, type ManagedProfile } from "./api/sshConnection";
 import type { SshProfile } from "./workspace";
+import { SoftSelect } from "./SoftSelect";
 
 type Props = {
   hidden: boolean; profiles: SshProfile[]; selected?: SshProfile; activeId?: string;
@@ -35,11 +36,9 @@ export function LeftSidebar({ hidden, profiles, selected, activeId, busyId, loca
     </header>
     <section id="server-content" class="servers-pane" role="tabpanel" aria-labelledby="activity-servers" hidden={view !== "servers"}>
       <div class="source-row">
-        <div class="source-picker"><select aria-label="连接方式" value={source}
-          disabled={!!busyId}
-          onChange={(event) => onSource(event.currentTarget.value as "server" | "local")}>
-          <option value="server">服务端连接</option><option value="local">本机 SSH</option>
-        </select><ChevronDown size={12} /></div>
+        <div class="source-picker"><SoftSelect label="连接方式" value={source} quiet disabled={!!busyId}
+          onChange={(next) => onSource(next as "server" | "local")}
+          options={[{ value: "server", label: "服务端连接" }, { value: "local", label: "本机 SSH" }]} /></div>
         <span class="connection-count" title="已保存连接数">{profiles.length}</span>
       </div>
       <div class="profile-filter"><label class="filter-box"><Search size={14} />

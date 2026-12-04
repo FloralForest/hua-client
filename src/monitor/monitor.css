@@ -8,12 +8,12 @@
 .monitor-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .monitor-auto { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .monitor-auto input { accent-color: var(--blue-solid); margin: 0; }
-.server-monitor select { background: var(--panel); color: var(--text); border: 1px solid var(--control-line); border-radius: 4px; min-height: 28px; padding: 3px 6px; font-size: 12px; }
+.server-monitor .soft-select { font-size: 12px; }
 .monitor-body { overflow: auto; min-height: 0; flex: 1; padding: 0 22px 20px; }
 .monitor-target-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 66px; padding: 12px 0; }
 .monitor-target { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .monitor-target > svg { color: var(--blue); }
-.monitor-target select { width: 224px; max-width: 100%; font-weight: 600; }
+.monitor-target .soft-select { width: 224px; max-width: 100%; font-weight: 600; }
 .monitor-live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent); white-space: nowrap; }
 .monitor-live .status-dot { background: currentColor; }
 .monitor-live[data-level="waiting"] { color: var(--warning); }
@@ -40,7 +40,7 @@
 .monitor-section:nth-child(even) { padding-left: 20px; }
 .monitor-section > header { min-height: 25px; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .monitor-section h2 { font-size: 13px; font-weight: 600; }
-.monitor-section > header > small, .monitor-section > header > svg, .monitor-section > header > select { margin-left: auto; color: var(--subtle); }
+.monitor-section > header > small, .monitor-section > header > svg, .monitor-section > header > .soft-select { margin-left: auto; color: var(--subtle); }
 .monitor-section > header > small { font-size: 10px; }
 .monitor-legend { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 11px; }
 .monitor-legend span::before { display: inline-block; content: ""; width: 12px; height: 2px; vertical-align: middle; margin-right: 5px; }
@@ -129,7 +129,7 @@
   .monitor-controls { gap: 7px; }
   .monitor-body { padding-inline: 10px; }
   .monitor-target { width: 100%; }
-  .monitor-target select { width: 100%; }
+  .monitor-target .soft-select { flex: 1; width: 100%; }
   .monitor-target-row { gap: 9px; }
   .monitor-stat { padding: 13px 8px; }
   .monitor-stat .network-rate { font-size: 15px; }

@@ -1,0 +1,42 @@
+.soft-select { display: inline-flex; min-width: 0; max-width: 100%; vertical-align: middle; }
+.soft-select-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 30px;
+  padding: 5px 9px; border: 1px solid var(--control-line); border-radius: 8px;
+  background: var(--panel); color: var(--text); text-align: left; font-size: inherit; line-height: 1.35;
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+.soft-select-trigger:not(:disabled):hover { background: var(--hover); border-color: var(--blue-line); }
+.soft-select-trigger:not(:disabled):active { transform: scale(.99); }
+.soft-select-trigger[aria-expanded="true"] { background: var(--blue-soft); border-color: var(--blue-line); box-shadow: 0 0 0 2px var(--blue-soft); }
+.soft-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.soft-select-chevron { color: var(--muted); transition: transform 180ms cubic-bezier(.2, .8, .2, 1), color 160ms ease; }
+.soft-select-trigger[aria-expanded="true"] .soft-select-chevron { transform: rotate(180deg); color: var(--blue); }
+.soft-select[data-quiet] .soft-select-trigger { background: transparent; border-color: transparent; color: var(--muted); }
+.soft-select[data-quiet] .soft-select-trigger:not(:disabled):hover,
+.soft-select[data-quiet] .soft-select-trigger[aria-expanded="true"] { background: var(--hover); border-color: var(--line); }
+.soft-select-menu {
+  position: fixed; z-index: 100; margin: 0; padding: 5px; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--control-line); border-radius: 8px; background: var(--panel); color: var(--text);
+  box-shadow: 0 12px 32px var(--shadow), 0 2px 6px var(--shadow); font-size: 12px; line-height: 1.4;
+  scrollbar-width: thin; transform-origin: top center; animation: select-reveal 160ms cubic-bezier(.2, .8, .2, 1) both;
+}
+.soft-select-menu[data-side="top"] { transform-origin: bottom center; --select-shift: 4px; }
+.soft-select-menu[data-open="false"] { animation: select-dismiss 120ms ease both; pointer-events: none; }
+.soft-select-option {
+  display: flex; align-items: center; gap: 14px; min-height: 32px; padding: 7px 9px; border-radius: 5px; cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.soft-select-option > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.soft-select-option[data-active="true"] { background: var(--hover); }
+.soft-select-option[aria-selected="true"] { color: var(--blue); background: var(--blue-soft); }
+.soft-select-option[aria-selected="true"][data-active="true"] { background: var(--blue-soft); box-shadow: inset 0 0 0 1px var(--blue-line); }
+.soft-select-check { opacity: 0; }
+.soft-select-option[aria-selected="true"] .soft-select-check { opacity: 1; }
+.soft-select-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+@keyframes select-reveal { from { opacity: 0; transform: translateY(var(--select-shift, -4px)) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes select-dismiss { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(var(--select-shift, -4px)) scale(.98); } }
+@media (prefers-reduced-motion: reduce) {
+  .soft-select-trigger, .soft-select-chevron, .soft-select-option { transition: none; }
+  .soft-select-trigger:not(:disabled):active { transform: none; }
+  .soft-select-menu, .soft-select-menu[data-open="false"] { animation: none; }
+}

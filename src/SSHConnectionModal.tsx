@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AuthType, defaultAdvanced, getConnection, type ConnectionDetail, type ManagedProfile, type SshConnectionPayload } from "./api/sshConnection";
 import { errorMessage } from "./connectionStore";
 import { validProfile } from "./workspace";
+import { SoftSelect } from "./SoftSelect";
 
 type Tab = "basic" | "auth" | "advanced";
 const tabs: [Tab, string][] = [["basic", "基本信息"], ["auth", "认证"], ["advanced", "高级选项"]];
@@ -110,9 +111,9 @@ export function SSHConnectionModal({ base, profile, onSave, onClose }: {
           <label>用户名<input name="username" maxLength={128} defaultValue={detail?.username} /></label>
         </div>
         <div class="dialog-fields" hidden={tab !== "auth"}>
-          <label>认证方式<select value={auth} onChange={(event) => setAuth(Number(event.currentTarget.value) === 2 ? 2 : 1)}>
-            <option value="1">密码</option><option value="2">私钥</option>
-          </select></label>
+          <label>认证方式<SoftSelect label="认证方式" value={auth} disabled={saving}
+            onChange={(next) => setAuth(Number(next) === 2 ? 2 : 1)}
+            options={[{ value: 1, label: "密码" }, { value: 2, label: "私钥" }]} /></label>
           {auth === AuthType.PASSWORD
             ? <label>SSH 密码<input name="password" type="password" autoComplete="new-password" placeholder={profile ? "留空保持原密码" : undefined} /></label>
             : <label>SSH 私钥<textarea name="privateKey" rows={4} maxLength={65_536} autoComplete="off" spellcheck={false}
