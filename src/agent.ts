@@ -1,6 +1,6 @@
 import { apiOrigin, isRecord, request } from "./api/request";
 
-export type Agent = { agentId: string; agentName: string };
+export type Agent = { agentId: string; agentName: string; requiresTerminal: boolean };
 type Context = { agentId: string; userId: string };
 export type ToolUpdate = {
   id: string; name: string; args?: string; output?: string;
@@ -21,14 +21,16 @@ export async function loadAgents(base: string, signal: AbortSignal): Promise<Age
   for (const entry of data) {
     if (isRecord(entry) && typeof entry.agentId === "string" && entry.agentId
       && typeof entry.agentName === "string" && entry.agentName) {
-      result.set(entry.agentId, { agentId: entry.agentId, agentName: entry.agentName });
+      result.set(entry.agentId, { agentId: entry.agentId, agentName: entry.agentName,
+        // 兼容旧后端已知的 SSH 编号；未知智能体不凭名称获得服务器执行权限。
+        requiresTerminal: typeof entry.requiresTerminal === "boolean" ? entry.requiresTerminal : entry.agentId === "100000" });
     }
   }
   return [...result.values()];
 }
 
 export async function createSession(base: string, context: Context, signal: AbortSignal) {
-  const data = await request(base, "POST", "/api/v1/create_session", { body: context, signal });
+  const data = await request(base, "POST", "/api/v1/create_session", { body: { ...context, newSession: true }, signal });
   if (!isRecord(data) || typeof data.sessionId !== "string" || !data.sessionId) throw new Error("服务没有返回会话编号。");
   return data.sessionId;
 }

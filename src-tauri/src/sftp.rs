@@ -361,31 +361,3 @@ async fn download(client: &Sftp, remote: &str, destination: &Path) -> Reply<u64>
         .map_err(|_| "保存失败，请检查权限或选择不同的文件名。")?;
     Ok(bytes)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_file_names_cannot_escape_the_selected_directory() {
-        assert!(valid_name("报价 2026.txt"));
-        for name in ["", ".", "..", "../secret", "a/b", "a\\b", "a\nfile", "a\0b"] {
-            assert!(!valid_name(name), "{name:?}");
-        }
-        assert_eq!(child_path("/", "hello world"), "/hello world");
-        assert_eq!(child_path("/srv/", "报告.txt"), "/srv/报告.txt");
-    }
-
-    #[test]
-    fn handles_remote_roots_and_windows_save_name_suggestions() {
-        assert!(valid_path(".") && valid_path("/C:/Users/demo"));
-        assert!(!valid_path("C:\\Users\\demo"));
-        assert_eq!(parent_path("/"), None);
-        assert_eq!(parent_path("/home"), Some("/".into()));
-        assert_eq!(parent_path("/home/demo/"), Some("/home".into()));
-        for name in ["NUL.txt", "COM1.log", "a:b", "a."] {
-            assert_eq!(suggest_local_name(name), "download");
-        }
-        assert_eq!(suggest_local_name("报告.txt"), "报告.txt");
-    }
-}

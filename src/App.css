@@ -221,6 +221,17 @@ h1, h2, p { margin: 0; }
 .agent-picker select { width: 100%; height: 100%; padding: 0 26px 0 31px; appearance: none; border: 1px solid var(--control-line); border-radius: 5px; background: var(--panel); text-overflow: ellipsis; }
 .select-chevron { pointer-events: none; position: absolute; right: 8px; top: 9px; }
 .chat-transcript { min-height: 0; flex: 1; overflow: auto; padding: 13px 12px; }
+.chat-history { flex: none; border-bottom: 1px solid var(--line); padding: 8px 12px; min-width: 0; }
+.chat-history > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 5px; }
+.chat-history h2 { font-size: 12px; font-weight: 600; }
+.chat-history small, .chat-history p { font-size: 10px; color: var(--subtle); }
+.chat-history-list { max-height: 160px; overflow: auto; }
+.chat-history-row { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 7px 5px; border-bottom: 1px solid var(--line); font-size: 11px; }
+.chat-history-row > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-history-row time { flex: none; color: var(--subtle); font-size: 10px; }
+.chat-history-row:hover { background: var(--hover); }
+.chat-history-row[aria-current="true"] { color: var(--blue); background: var(--blue-soft); }
+.chat-load-older { display: block; margin: 0 auto 12px; color: var(--blue); font-size: 11px; }
 .chat-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 11px; padding: 10px 2px; }
 .chat-empty h2 { font-size: 16px; font-weight: 630; }
 .chat-empty .empty-icon { width: 43px; height: 43px; }

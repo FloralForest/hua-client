@@ -1,13 +1,14 @@
-import { Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, GitFork, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Sparkles, Square, Timer, User, Wrench, XCircle } from "lucide-preact";
+import { Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, GitFork, History, LoaderCircle, MessageSquarePlus, RefreshCw, Send, Sparkles, Square, Timer, User, Wrench, XCircle } from "lucide-preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lazy, Suspense } from "preact/compat";
 import { createSession, loadAgents, sendChat, type Agent, type ToolUpdate } from "./agent";
 import { isRecord } from "./api/request";
 import type { TerminalConnection } from "./TerminalPane";
+import { activeChatKey, chatIdentity, listChatSessions, loadChatMessages, selectedAgentKey, type HistoryMessage, type HistorySession } from "./chatHistory";
 
 type Message = { id: string; role: "assistant" | "user"; label: string; time: string; text: string;
   tools?: ToolUpdate[]; steps?: number; duration?: number };
-type Props = { hidden: boolean; base: string; connection: TerminalConnection; onComplete: () => void };
+type Props = { hidden: boolean; base: string; connection: TerminalConnection; historyTarget?: { id: string; name: string }; onComplete: () => void };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const MessageBody = lazy(() => import("./MessageBody").then((module) => ({ default: module.MessageBody })));
 const examples = ["如何检查 Linux 磁盘空间？", "SSH 连接超时怎么排查？"];
@@ -15,53 +16,16 @@ const phaseLabel = { session: "建立聊天会话", waiting: "等待智能体回
   tool_call: "工具处理中", tool_result: "已收到工具结果", thinking: "分析请求", responding: "生成回复中" } as const;
 type Phase = keyof typeof phaseLabel;
 
-export function ChatPane({ hidden, base, connection, onComplete }: Props) {
-  // 保持打开时的服务地址和真实终端一致，不能将旧服务的会话传到新服务。
-  const terminalSessionId = connection.status === "running" && connection.mode === "server" && connection.base === base
-    ? connection.sessionId : undefined;
+export function ChatPane(props: Props) {
+  const { base, connection, historyTarget } = props;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "offline">("loading");
   const [revision, setRevision] = useState(0);
-  const [draft, setDraft] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [phase, setPhase] = useState<Phase>("waiting");
-  const [elapsed, setElapsed] = useState(0);
-  const [error, setError] = useState("");
   const [agentError, setAgentError] = useState("");
-  const flight = useRef<AbortController | null>(null);
-  const started = useRef(0);
-  const session = useRef<string | null>(null);
-  const previousAgent = useRef("");
-  const user = useRef("");
-  const scroll = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const drafts = useRef(new Map<string, string>());
+  const terminalSessionId = connection.status === "running" && connection.mode === "server" && connection.base === base ? connection.sessionId : undefined;
   const selected = agents.find((agent) => agent.agentId === agentId);
-
-
-  function clearConversation() {
-    flight.current?.abort();
-    flight.current = null;
-    session.current = null;
-    // huassh-server 按 userId 复用会话；新建或切换时也要换对话身份。
-    user.current = "";
-    setBusy(false);
-    setMessages([]);
-    setDraft("");
-    setError("");
-  }
-
-  useEffect(() => {
-    clearConversation();
-    setAgents([]);
-    setAgentId("");
-  }, [base]);
-
-  useLayoutEffect(() => {
-    // 终端关闭或重连后换聊天上下文，防止旧服务器的对话继续用于新终端。
-    clearConversation();
-  }, [terminalSessionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,7 +43,10 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
       setAgents(list);
       setAgentId((current) => {
         if (list.some((agent) => agent.agentId === current)) return current;
-        return list.find((agent) => /ssh|运维/i.test(agent.agentName))?.agentId
+        let saved: string | null = null;
+        try { saved = localStorage.getItem(selectedAgentKey(base)); } catch { /* 历史面板会报告存储不可用。 */ }
+        if (list.some((agent) => agent.agentId === saved)) return saved!;
+        return list.find((agent) => agent.requiresTerminal)?.agentId
           ?? list.find((agent) => /聊天|通用|chat/i.test(agent.agentName))?.agentId ?? list[0]?.agentId ?? "";
       });
       setStatus("ready");
@@ -94,28 +61,122 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
     // 终端连通后重新查询一次列表，恢复前端先启动的场景；不会自动重发任何聊天请求。
   }, [base, revision, terminalSessionId]);
 
-  useLayoutEffect(() => {
-    // Reset synchronously before the new agent's composer can accept a draft.
-    if (previousAgent.current && previousAgent.current !== agentId) clearConversation();
-    previousAgent.current = agentId;
-  }, [agentId]);
+  const target = connection.profile ?? historyTarget;
+  // 问答不随终端切换；SSH 历史按服务器而不是易失的 Shell ID 分开。
+  const scope = selected?.requiresTerminal ? `ssh:${target?.id ?? "unbound"}` : "chat";
+  const key = `${base}|${agentId}|${scope}`;
+  return <Conversation key={key} {...props} agents={agents} agentId={agentId} status={status} agentError={agentError}
+    scope={scope} draftCache={drafts.current} draftKey={key} onAgentChange={(id) => {
+      setAgentId(id); try { localStorage.setItem(selectedAgentKey(base), id); } catch { /* 不覆盖正文。 */ }
+    }} onRefresh={() => setRevision((value) => value + 1)} />;
+}
 
-  useEffect(() => () => { flight.current?.abort(); }, []);
+type ConversationProps = Props & { agents: Agent[]; agentId: string; status: "loading" | "ready" | "offline"; agentError: string;
+  scope: string; draftCache: Map<string, string>; draftKey: string; onAgentChange: (id: string) => void; onRefresh: () => void };
+function Conversation({ hidden, base, connection, onComplete, agents, agentId, status, agentError, scope, draftCache, draftKey, onAgentChange, onRefresh }: ConversationProps) {
+  const selected = agents.find((agent) => agent.agentId === agentId);
+  const terminalSessionId = selected?.requiresTerminal && connection.status === "running" && connection.mode === "server" && connection.base === base
+    ? connection.sessionId : undefined;
+  const [draft, updateDraft] = useState(() => draftCache.get(draftKey) ?? draftCache.get(`${base}|pending`) ?? "");
+  const setDraft = (value: string) => { draftCache.set(selected ? draftKey : `${base}|pending`, value); updateDraft(value); };
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>("waiting");
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyList, setHistoryList] = useState<HistorySession[]>([]);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [beforeId, setBeforeId] = useState<string | null>(null);
+  const flight = useRef<AbortController | null>(null);
+  const historyFlight = useRef<AbortController | null>(null);
+  const catalogReady = useRef(false);
+  const started = useRef(0);
+  const session = useRef<string | null>(null);
+  const user = useRef("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const scrollAnchor = useRef<number | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  function remember(id: string | null) {
+    try { localStorage.setItem(activeChatKey(base, user.current), id ?? "new"); }
+    catch { setHistoryError("浏览器无法保存会话编号，刷新后可能无法恢复当前会话。"); }
+  }
+  function clearConversation() {
+    flight.current?.abort(); flight.current = null;
+    historyFlight.current?.abort(); historyFlight.current = null;
+    session.current = null; setActiveId(null); setBeforeId(null); remember(null);
+    setBusy(false); setHistoryLoading(false); setHistoryReady(catalogReady.current && !!user.current); setMessages([]); setDraft(""); setError("");
+    if (catalogReady.current) setHistoryError("");
+  }
+  const display = (rows: HistoryMessage[]) => rows.map((row): Message => ({ id: row.id, role: row.role, label: row.role === "user" ? "你" : selected?.agentName ?? "智能体",
+    time: new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }), text: row.content }));
+  async function chooseHistory(id: string, older = false) {
+    historyFlight.current?.abort();
+    const controller = new AbortController(); historyFlight.current = controller;
+    setHistoryLoading(true); setHistoryError("");
+    try {
+      const page = await loadChatMessages(base, { agentId, userId: user.current, sessionId: id }, controller.signal, older ? beforeId ?? undefined : undefined);
+      if (historyFlight.current !== controller) return;
+      if (older && scroll.current) scrollAnchor.current = scroll.current.scrollHeight;
+      setMessages((items) => mergeMessages(older ? [...display(page.messages), ...items] : display(page.messages)));
+      setBeforeId(page.hasMore ? page.nextBeforeId : null);
+      session.current = id; setActiveId(id); remember(id); setError(""); setHistoryReady(true); catalogReady.current = true;
+    } catch (cause) { if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "读取聊天历史失败。"); }
+    finally { if (historyFlight.current === controller) { setHistoryLoading(false); historyFlight.current = null; } }
+  }
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController(); historyFlight.current = controller;
+    catalogReady.current = false;
+    setHistoryLoading(true); setHistoryReady(false); setHistoryError("");
+    void (async () => {
+      user.current = chatIdentity(base, agentId, scope);
+      const list = await listChatSessions(base, { agentId, userId: user.current }, controller.signal);
+      if (controller.signal.aborted) return;
+      setHistoryList(list); catalogReady.current = true;
+      const saved = localStorage.getItem(activeChatKey(base, user.current));
+      // 当前会话可能已排在最近 50 个之外，仍按保存的指针校验恢复，不能悄悄换到别的聊天。
+      const current = saved === "new" ? null : saved || list[0]?.sessionId;
+      if (current) {
+        const page = await loadChatMessages(base, { agentId, userId: user.current, sessionId: current }, controller.signal);
+        if (controller.signal.aborted) return;
+        session.current = current; setActiveId(current); setMessages(mergeMessages(display(page.messages)));
+        setBeforeId(page.hasMore ? page.nextBeforeId : null); remember(current);
+      }
+      setHistoryReady(true);
+      draftCache.delete(`${base}|pending`);
+    })().catch((cause: unknown) => { if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "读取聊天历史失败。"); })
+      .finally(() => { if (historyFlight.current === controller) { setHistoryLoading(false); historyFlight.current = null; } });
+    return () => { controller.abort(); };
+  }, [historyRevision]);
+
+  useEffect(() => () => { flight.current?.abort(); historyFlight.current?.abort(); }, []);
+  useEffect(() => {
+    // 关闭/重建同一服务器的 Shell 不丢聊天，但必须停止旧终端的在途响应展示。
+    if (selected?.requiresTerminal && flight.current) { flight.current.abort(); }
+  }, [terminalSessionId]);
   useEffect(() => {
     if (!busy) return;
     const ticker = window.setInterval(() => setElapsed(Math.floor((performance.now() - started.current) / 1000)), 1000);
     return () => window.clearInterval(ticker);
   }, [busy]);
-  useEffect(() => {
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  useLayoutEffect(() => {
+    if (!scroll.current) return;
+    if (scrollAnchor.current !== null) { scroll.current.scrollTop += scroll.current.scrollHeight - scrollAnchor.current; scrollAnchor.current = null; }
+    else scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [messages, busy, error, hidden]);
 
   async function submit() {
     const text = draft.trim();
-    if (!text || !selected || status !== "ready" || flight.current) return;
+    if (!text || !selected || status !== "ready" || flight.current || !historyReady || historyLoading
+      || selected.requiresTerminal && !terminalSessionId) return;
     const controller = new AbortController();
     flight.current = controller;
-    user.current ||= `huassh-${crypto.randomUUID()}`;
     const context = { agentId: selected.agentId, userId: user.current };
     let timedOut = false;
     const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 630_000);
@@ -141,6 +202,7 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
       const id = session.current ?? await createSession(base, context, controller.signal);
       if (flight.current !== controller) return;
       session.current = id;
+      setActiveId(id); remember(id);
       setPhase("waiting");
       const reply = await sendChat(base, { ...context, sessionId: id, message: text, terminalSessionId }, controller.signal, (event) => {
         if (flight.current !== controller || controller.signal.aborted) return;
@@ -170,11 +232,18 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
       controller.signal.throwIfAborted();
       renderReply(reply);
       onComplete();
+      try {
+        const list = await listChatSessions(base, context, controller.signal);
+        if (flight.current === controller) setHistoryList(list);
+      } catch (cause) {
+        // 回复已经完成，刷新目录失败不能把本轮误标成失败或丢掉可继续的会话编号。
+        if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "刷新聊天历史失败。");
+      }
     } catch (cause) {
       if (flight.current !== controller) return;
       // 请求可能已经到达后端；不自动重发，也不再复用可能仍在执行的会话。
       session.current = null;
-      user.current = "";
+      setActiveId(null); remember(null);
       if (timedOut) setError("等待超时。服务端可能仍在处理。");
       else if (controller.signal.aborted) setError("已停止等待。");
       else if (cause instanceof TypeError) setError("无法连接智能体服务。");
@@ -198,7 +267,7 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
         <div class="agent-picker">
           <Bot size={15} />
           <select aria-label="选择智能体" value={agentId} disabled={busy || status !== "ready" || !agents.length}
-            onChange={(event) => { if (!flight.current) setAgentId(event.currentTarget.value); }}>
+            onChange={(event) => { if (!flight.current) onAgentChange(event.currentTarget.value); }}>
             {!agents.length && <option value="">{status === "loading" ? "正在连接…" : status === "offline" ? "智能体加载失败" : "没有可用智能体"}</option>}
             {agents.map((agent) => <option key={agent.agentId} value={agent.agentId}>{agent.agentName}</option>)}
           </select>
@@ -206,14 +275,24 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
         </div>
         <div class="heading-tools">
           <button class="icon-button" title="刷新智能体" aria-label="刷新智能体" disabled={busy || status === "loading"}
-            onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} class={status === "loading" ? "spin" : ""} /></button>
-          <button class="icon-button" title="新建对话" aria-label="新建对话" onClick={() => { clearConversation(); input.current?.focus(); }}>
+            onClick={onRefresh}><RefreshCw size={15} class={status === "loading" ? "spin" : ""} /></button>
+          <button class="icon-button" type="button" title="聊天历史" aria-label="聊天历史" aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((value) => !value)}><History size={16} /></button>
+          <button class="icon-button" title="新建对话" aria-label="新建对话" disabled={historyLoading} onClick={() => { clearConversation(); input.current?.focus(); }}>
             <MessageSquarePlus size={17} />
           </button>
         </div>
       </header>
       {agentError && <p class="chat-service-error" role="alert">{agentError}</p>}
+      {historyError && <div class="chat-service-error" role="alert">{historyError}<button class="icon-button" type="button" title="重试聊天历史" aria-label="重试聊天历史"
+        disabled={historyLoading || busy} onClick={() => setHistoryRevision((value) => value + 1)}><RefreshCw size={14} /></button></div>}
+      {historyOpen && <section class="chat-history" aria-label="后端聊天历史"><header><h2>聊天历史</h2><small>{historyList.length} 个会话</small></header>
+        <div class="chat-history-list">{historyList.map((item) => <button type="button" key={item.sessionId} class="chat-history-row" aria-current={activeId === item.sessionId ? "true" : undefined}
+          disabled={busy || historyLoading} onClick={() => void chooseHistory(item.sessionId)} title={item.title}>
+          <span>{item.title || "新会话"}</span><time>{new Date(item.updatedAt).toLocaleDateString("zh-CN")}</time></button>)}
+          {!historyList.length && <p>{historyLoading ? "正在读取历史…" : "暂无聊天历史"}</p>}</div></section>}
       <div ref={scroll} class="chat-transcript" role="log" aria-label="对话消息">
+        {beforeId && <button type="button" class="chat-load-older" disabled={historyLoading || busy} onClick={() => activeId && void chooseHistory(activeId, true)}>加载更早消息</button>}
         {messages.length === 0 && (
           <div class="chat-empty">
             <span class="empty-icon"><Sparkles size={25} /></span>
@@ -249,8 +328,8 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
       </div>
       <div class="composer-wrap">
         <div class="chat-connection" title={terminalSessionId ? connection.profile?.name : undefined}>
-          <span class={`status-dot ${terminalSessionId ? "online" : ""}`} />
-          <span class="chat-target-name">{terminalSessionId ? `已连接终端 · ${connection.profile?.name ?? "SSH"}` : "未绑定服务端终端"}</span>
+          <span class={`status-dot ${!selected?.requiresTerminal || terminalSessionId ? "online" : ""}`} />
+          <span class="chat-target-name">{!selected?.requiresTerminal ? "独立问答" : terminalSessionId ? `已连接终端 · ${connection.profile?.name ?? "SSH"}` : "未绑定服务端终端"}</span>
         </div>
         <form class="composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <textarea ref={input} value={draft} aria-label="AI 对话输入" maxLength={4000} rows={3}
@@ -267,12 +346,22 @@ export function ChatPane({ hidden, base, connection, onComplete }: Props) {
               ? <button type="button" class="send-button stop-button" title="停止等待" aria-label="停止等待" onClick={() => flight.current?.abort()}><Square size={14} /></button>
               : <button type="submit" class="send-button" title={status === "loading" ? "正在加载智能体"
                 : status === "offline" ? "智能体列表加载失败" : !selected ? "没有可用智能体" : "发送消息"} aria-label="发送消息"
-                disabled={!draft.trim() || !selected || status !== "ready"}><Send size={16} /></button>}
+                disabled={!draft.trim() || !selected || status !== "ready" || !historyReady || historyLoading || selected.requiresTerminal && !terminalSessionId}><Send size={16} /></button>}
           </div>
         </form>
       </div>
     </section>
   );
+}
+
+function mergeMessages(rows: Message[]) {
+  const result: Message[] = [];
+  for (const row of rows) {
+    const last = result[result.length - 1];
+    if (row.role === "assistant" && last?.role === "assistant") last.text += row.text;
+    else result.push({ ...row });
+  }
+  return result;
 }
 
 function ToolDetails({ tool }: { tool: ToolUpdate }) {

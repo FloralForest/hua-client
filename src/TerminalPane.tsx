@@ -8,6 +8,7 @@ import { useEffect, useImperativeHandle, useRef, useState } from "preact/hooks";
 import { openTerminal, closeTerminal, type TerminalSize } from "./api/sshTerminal";
 import { errorMessage } from "./connectionStore";
 import { remoteTerminal } from "./remoteTerminal";
+import { forgetTerminal, rememberTerminal } from "./terminalRestore";
 import type { SshProfile } from "./workspace";
 
 type StreamEvent = { kind: "output"; bytes: number[] } | { kind: "closed"; code: number | null };
@@ -18,6 +19,7 @@ export type TerminalConnection = { status: TerminalStatus; profile?: SshProfile;
 export type TerminalServer = { base: string; ensureConnected: () => Promise<void>; refresh: () => void };
 export type TerminalController = {
   toggle: (profile: SshProfile, server?: TerminalServer) => Promise<void>;
+  open: (profile: SshProfile, server: TerminalServer) => Promise<void>;
   close: (profileId: string, serverBase?: string) => Promise<boolean>;
 };
 type Transport = {
@@ -38,9 +40,11 @@ type Props = {
   controller: Ref<TerminalController>;
   theme: ITheme;
   onConnection: (connection: TerminalConnection) => void;
+  onOpen: () => void;
+  opening: boolean;
 };
 
-export function TerminalPane({ hidden, profile, server, controller, theme, onConnection }: Props) {
+export function TerminalPane({ hidden, profile, server, controller, theme, onConnection, onOpen, opening }: Props) {
   const surface = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const current = useRef<Transport | null>(null);
@@ -60,6 +64,13 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
   const mode = active ? current.current?.mode : server ? "server" : "local";
 
   useImperativeHandle(controller, () => ({
+    async open(requested, requestedServer) {
+      const session = current.current;
+      // “打开”是幂等动作；重复点击不能把已经打开的 Shell 反向关闭。
+      if (session?.mode === "server" && session.profileId === requested.id && session.base === requestedServer.base) return;
+      if (session && !await disconnect()) return;
+      await connect(requested, requestedServer);
+    },
     async close(profileId, serverBase) {
       const session = current.current;
       // 断开非当前服务器时，不得误关正在操作的另一台服务器的 Shell。
@@ -199,6 +210,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
     function finish(message: string) {
       if (current.current !== session || !term) return;
       current.current = null;
+      if (server) forgetTerminal({ base: server.base, profileId: profile.id });
       inputEnabled.current = false;
       term.options.disableStdin = true;
       setStatus("idle");
@@ -231,6 +243,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
           },
         });
         Object.assign(session, remote, { sessionId, base });
+        rememberTerminal({ base, profileId: profile.id });
         presentOutput(initialOutput);
         void remote.start();
         if (term.cols !== size.cols || term.rows !== size.rows) remote.resize({ cols: term.cols, rows: term.rows });
@@ -259,6 +272,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
     } catch (cause) {
       if (current.current !== session) return;
       current.current = null;
+      if (server) forgetTerminal({ base: server.base, profileId: profile.id });
       setLastProfile(undefined);
       setStatus("idle");
       setError(server ? errorMessage(cause) : typeof cause === "string" ? cause : "无法启动 SSH 进程。");
@@ -269,6 +283,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
   async function disconnect() {
     const session = current.current;
     if (!session?.close || status !== "running") return false;
+    if (session.mode === "server" && session.base) forgetTerminal({ base: session.base, profileId: session.profileId });
     inputEnabled.current = false;
     if (terminal.current) terminal.current.options.disableStdin = true;
     setStatus("closing");
@@ -305,6 +320,8 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
         <span class="selected-tab"><SquareTerminal size={16} /><span class="terminal-tab-label">{target?.name ?? "终端"}</span></span>
         <span class="terminal-location">{target && <code title={`${target.username}@${target.host}:${target.port}`}>{target.username}@{target.host}:{target.port}</code>}</span>
         <div class="heading-tools">
+          {lastProfile && !active && server?.connected && <button class="icon-button" type="button" title="打开终端" aria-label="打开终端"
+            disabled={opening} onClick={onOpen}><SquareTerminal size={16} /></button>}
           <button class="icon-button" title="清屏" aria-label="清屏" disabled={!lastProfile} onClick={() => terminal.current?.clear()}><Trash2 size={16} /></button>
         </div>
       </header>
@@ -315,6 +332,7 @@ export function TerminalPane({ hidden, profile, server, controller, theme, onCon
             <SquareTerminal size={38} strokeWidth={1.35} class="terminal-empty-symbol" aria-hidden="true" />
             <h2>{profile ? profile.name : "未选择服务器"}</h2>
             <p>{server?.connected ? "终端未打开" : server || desktop ? "SSH 未连接" : "本机 SSH 需要桌面客户端"}</p>
+            {server?.connected && <button class="compact-button" type="button" disabled={opening} onClick={onOpen}><SquareTerminal size={16} />打开终端</button>}
           </div>
         )}
         {error && <div class="terminal-error" role="alert">{error}<button class="icon-button" title="关闭提示" aria-label="关闭提示" onClick={() => setError("")}><X size={15} /></button></div>}

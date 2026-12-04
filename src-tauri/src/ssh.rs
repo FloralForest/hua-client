@@ -175,21 +175,3 @@ pub(crate) fn close_all(sessions: &Sessions) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_and_username_reject_command_options_and_whitespace() {
-        for host in ["127.0.0.1", "ssh.example.test", "2001:db8::1", "::1"] {
-            assert!(valid_host(host));
-        }
-        for host in ["", "-oProxyCommand=local", "host name", "user@host", "host\nnext"] {
-            assert!(!valid_host(host));
-        }
-        assert!(valid_username("dev-user"));
-        assert!(!valid_username("-root"));
-        assert!(!valid_username("dev user"));
-    }
-}

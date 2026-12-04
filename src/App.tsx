@@ -11,6 +11,7 @@ import { RemoteFiles } from "./RemoteFiles";
 import { PanelDivider } from "./PanelDivider";
 import { SSHConnectionModal } from "./SSHConnectionModal";
 import { TerminalPane, type TerminalConnection, type TerminalController } from "./TerminalPane";
+import { forgetTerminal, reloadTerminalTarget } from "./terminalRestore";
 import { useThemeStore } from "./themeStore";
 import { agentUrlKey, normalizeAgentUrl, readAgentUrl, readProfiles, saveProfiles, validProfile, type SshProfile } from "./workspace";
 import "./App.css";
@@ -27,6 +28,7 @@ type Dialog = { kind: "edit"; profile?: SshProfile } | { kind: "managed"; profil
   | { kind: "delete"; profile: SshProfile; managed: boolean } | { kind: "settings" };
 const sourceKey = "huassh:connection-source:v1";
 const DiagramWorkspace = lazy(() => import("./diagram/DiagramWorkspace"));
+const ServerMonitor = lazy(() => import("./monitor/ServerMonitor"));
 
 export default function App() {
   const [localProfiles, setLocalProfiles] = useState(readProfiles);
@@ -36,7 +38,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState("");
   const [sidebarView, setSidebarView] = useState<SidebarView>("servers");
   const [visitedDiagram, setVisitedDiagram] = useState(false);
+  const [visitedMonitor, setVisitedMonitor] = useState(false);
   const drawing = sidebarView === "diagram";
+  const monitoring = sidebarView === "monitor";
+  const standalone = drawing || monitoring;
   const [panels, setPanels] = useState({ sidebar: true, terminal: true, chat: true });
   const [focus, setFocus] = useState<Panel>("terminal");
   const [leftWidth, setLeftWidth] = useState(232);
@@ -45,13 +50,16 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [formError, setFormError] = useState("");
   const [agentUrl, setAgentUrl] = useState(readAgentUrl);
-  const server = useConnectionStore(agentUrl, source === "server");
+  const server = useConnectionStore(agentUrl, source === "server" || monitoring);
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<{ pending: boolean; success?: boolean; text: string }>();
   const probeRequest = useRef<AbortController>();
   const [connection, setConnection] = useState<TerminalConnection>({ status: "idle" });
   const terminalController = useRef<TerminalController>(null);
   const terminalAction = useRef(false);
+  // 只在页面初始化时读取导航类型和恢复指针，后续渲染不能清掉新打开的终端标记。
+  const [initialReloadTarget] = useState(reloadTerminalTarget);
+  const reloadTarget = useRef(initialReloadTarget);
   const [terminalActionId, setTerminalActionId] = useState<string>();
   const [filesRevision, setFilesRevision] = useState(0);
   const theme = useThemeStore();
@@ -68,7 +76,7 @@ export default function App() {
 
   const narrow = viewport < narrowWidth;
   const focusedPanel = panels[focus] ? focus : (["terminal", "sidebar", "chat"] as const).find((panel) => panels[panel]);
-  const shown = (panel: Panel) => !drawing && panels[panel] && (!narrow || focusedPanel === panel);
+  const shown = (panel: Panel) => !standalone && panels[panel] && (!narrow || focusedPanel === panel);
   const left = shown("sidebar");
   const right = shown("chat");
   const terminal = shown("terminal");
@@ -99,6 +107,7 @@ export default function App() {
     // 竖栏始终独立保留；点击功能时恢复内容侧栏，窄屏下也能直接切换到对应面板。
     setSidebarView(view);
     if (view === "diagram") setVisitedDiagram(true);
+    if (view === "monitor") setVisitedMonitor(true);
     setPanels((state) => ({ ...state, sidebar: true }));
     setFocus("sidebar");
   }
@@ -148,6 +157,35 @@ export default function App() {
       } : undefined);
     } finally { terminalAction.current = false; setTerminalActionId(undefined); }
   }
+
+  async function openConnectedTerminal(profile: ManagedProfile) {
+    if (source !== "server" || terminalAction.current || !terminalController.current || server.loading || server.pending
+      || profile.status !== ConnectionStatus.CONNECTED) return;
+    terminalAction.current = true;
+    setTerminalActionId(profile.id);
+    setSelectedId(profile.id);
+    setFocus("terminal");
+    setPanels((state) => ({ ...state, terminal: true }));
+    try {
+      await terminalController.current.open(profile, {
+        base: agentUrl,
+        // 此入口只复用已有 SSH；过期状态交给 open 接口报错，不能悄悄重新认证。
+        ensureConnected: async () => {}, refresh: server.refresh,
+      });
+    } finally { terminalAction.current = false; setTerminalActionId(undefined); }
+  }
+
+  useEffect(() => {
+    const previous = reloadTarget.current;
+    if (!previous) return;
+    if (source !== "server" || previous.base !== agentUrl) { reloadTarget.current = undefined; forgetTerminal(previous); return; }
+    if (server.loading || server.error || server.pending || terminalAction.current || connection.status !== "idle") return;
+    reloadTarget.current = undefined;
+    forgetTerminal(previous);
+    const profile = server.profiles.find((item) => item.id === previous.profileId);
+    // 强刷只尝试一次，只重开本标签页自己的目标；不自动连接已断开的 SSH，也不扫描其他已连接服务器。
+    if (profile?.status === ConnectionStatus.CONNECTED) void openConnectedTerminal(profile);
+  }, [source, agentUrl, server.loading, server.error, server.pending, server.profiles, connection.status]);
 
   useEffect(() => {
     if (dialog && dialog.kind !== "managed" && modal.current && !modal.current.open) modal.current.showModal();
@@ -244,10 +282,10 @@ export default function App() {
           <span class="brand-mark"><SquareTerminal size={17} /></span>
           <strong>HuaSSH</strong>
         </div>
-        <span class="workspace-caption">{drawing ? "流程图工作台" : "远程工作台"}</span>
+        <span class="workspace-caption">{drawing ? "流程图工作台" : monitoring ? "服务器监控" : "远程工作台"}</span>
         <div class="title-spacer" />
         <div class="title-actions">
-          <div class="panel-tools" aria-label="面板布局" hidden={drawing}>
+          <div class="panel-tools" aria-label="面板布局" hidden={standalone}>
             {headerButtons.map(([panel, label, id, Icon]) => {
               const visible = shown(panel);
               return <button class="icon-button" key={panel} type="button" title={`${visible ? "隐藏" : "显示"}${label}`}
@@ -261,7 +299,7 @@ export default function App() {
         </div>
       </header>
 
-      <ActivityBar view={sidebarView} expanded={drawing || left} onSelect={selectSidebar} />
+      <ActivityBar view={sidebarView} expanded={standalone || left} onSelect={selectSidebar} />
       <LeftSidebar hidden={!left} profiles={profiles} selected={selected}
         activeId={connection.status === "running" && connection.mode === source
           && (source === "local" || connection.base === agentUrl) ? connection.profile?.id : undefined}
@@ -285,6 +323,7 @@ export default function App() {
         onResize={setLeftWidth} /></div>}
       <TerminalPane hidden={!terminal} profile={selected} theme={theme.terminal} onConnection={setConnection}
         controller={terminalController}
+        onOpen={() => { if (managedTarget) void openConnectedTerminal(managedTarget); }} opening={terminalActionId !== undefined || server.loading || !!server.pending}
         server={source === "server" ? {
           base: agentUrl,
           connected: managedTarget?.status === ConnectionStatus.CONNECTED,
@@ -293,9 +332,19 @@ export default function App() {
         value={rightPx} min={minRight} max={Math.min(560, sideBudget - (left ? leftPx : 0))}
         onResize={setRightWidth} /></div>}
       <aside id="right-sidebar" class="tools-pane" aria-label="工具区" hidden={!right}>
-        <ChatPane hidden={false} base={agentUrl} connection={connection}
+        <ChatPane hidden={false} base={agentUrl} connection={connection} historyTarget={currentTarget}
           onComplete={() => setFilesRevision((value) => value + 1)} />
       </aside>
+
+      {/* 监控独立挂载，隐藏时停止采样；切换功能不关闭 SSH 或清空终端/绘图。 */}
+      {visitedMonitor && <section id="monitor-content" class="monitor-view" role="tabpanel" aria-labelledby="activity-monitor" hidden={!monitoring}>
+        <Suspense fallback={<p class="monitor-loading" role="status">正在加载服务器监控…</p>}>
+          <ServerMonitor key={agentUrl} base={agentUrl} visible={monitoring} theme={theme.name} profiles={server.profiles}
+            preferredId={connection.mode === "server" ? connection.profile?.id : managedTarget?.id}
+            loading={server.loading} error={server.error} onRefreshProfiles={server.refresh}
+            onOpenServer={(id) => { changeSource("server"); setSelectedId(id ?? ""); selectSidebar("servers"); }} />
+        </Suspense>
+      </section>}
 
       {/* 切换功能只隐藏画布，不卸载 iframe；SSH 组件也保留挂载，不重连、不清空双方草稿。 */}
       {visitedDiagram && <section id="diagram-content" class="diagram-view" role="tabpanel" aria-labelledby="activity-diagram"

@@ -22,8 +22,7 @@ npm run tauri dev
 
 ```powershell
 npm run build
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo check --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-浏览器回归使用已安装的 Chrome，也可用 `CHROME_PATH` 指定浏览器。回归使用本地模拟服务和桌面命令，不连接真实 SSH/SFTP 服务器或模型 API。
+测试源码已按要求移除；以上命令仅检查前端构建和桌面桥编译，不启动服务或访问真实 SSH/SFTP 服务器及模型 API。
